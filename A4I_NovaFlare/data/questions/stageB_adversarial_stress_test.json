@@ -1,0 +1,277 @@
+[
+  {
+    "id": "adv_01",
+    "question": "So sánh cơ chế truy nhập bus giữa INTERBUS và CAN: khẳng định nào sau đây là chính xác nhất?",
+    "options": {
+      "A": "INTERBUS dùng CSMA/CD giống Ethernet, còn CAN dùng Token Passing giữa các nút.",
+      "B": "INTERBUS kết hợp Master/Slave + TDMA qua khung tổng (Summation Frame) trên mạch vòng tích cực, còn CAN dùng CSMA/CA phân xử không phá hủy theo mức ưu tiên ID.",
+      "C": "Cả INTERBUS và CAN đều sử dụng Master/Slave thuần túy theo cơ chế hỏi tuần tự như Modbus RTU.",
+      "D": "INTERBUS dùng CSMA/CA phân xử theo địa chỉ MAC 6 byte, còn CAN dùng khung tổng chạy qua thanh ghi dịch."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_02",
+    "question": "Theo Bảng 4.12 so sánh tính năng sản phẩm Industrial Ethernet (Synergetic) và Ethernet văn phòng trong giáo trình, dải nhiệt độ làm việc và nguồn cấp tiêu chuẩn của Industrial Ethernet Hubs/Routers là bao nhiêu?",
+    "options": {
+      "A": "Nhiệt độ 5°C .. +40°C và nguồn cấp 110/220 VAC.",
+      "B": "Nhiệt độ -40°C .. +85°C và nguồn cấp 48 VDC.",
+      "C": "Nhiệt độ 0°C .. +60°C và nguồn cấp 24 VDC (Ethernet văn phòng là 5°C .. +40°C và 110/220 VAC).",
+      "D": "Nhiệt độ 0°C .. +45°C và nguồn cấp 12 VDC."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "adv_03",
+    "question": "Phát biểu nào sau đây là KHÔNG ĐÚNG về chuẩn truyền dẫn RS-485?",
+    "options": {
+      "A": "Sử dụng tín hiệu điện áp chênh lệch đối xứng giữa hai dây dẫn A và B, hỗ trợ chế độ trở kháng cao (tri-state).",
+      "B": "Cho phép ghép nối tối đa 32 tải đơn vị (32 UL) trong một đoạn mạng mà không cần bộ lặp.",
+      "C": "Điện trở kết thúc tiêu chuẩn mắc ở mỗi đầu đường dây là 120 Ω (tương đương tải song song 60 Ω).",
+      "D": "Chỉ hỗ trợ ghép nối điểm-điểm tối đa 2 trạm với khoảng cách giới hạn không quá 15 mét."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "adv_04",
+    "question": "Theo Bảng 4.9 về các loại cáp điện trong mạng Foundation Fieldbus (H1), loại cáp nào có kích cỡ #18 AWG (0,8 mm²) và đạt chiều dài đoạn mạng tối đa 1900 mét?",
+    "options": {
+      "A": "Cáp loại A (Đôi dây xoắn STP).",
+      "B": "Cáp loại B (Đôi dây xoắn nhiều lõi có bọc lót).",
+      "C": "Cáp loại C (Đôi dây xoắn nhiều lõi không bọc lót).",
+      "D": "Cáp loại D (Cáp trơn nhiều lõi, một lớp bọc lót)."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "adv_05",
+    "question": "So sánh sợi quang đơn chế độ (SMF) và sợi quang đa chế độ hệ số bước (MMF Step Index) theo Bảng 3.2 trong giáo trình, đặc điểm nào thuộc về sợi đơn chế độ (SMF)?",
+    "options": {
+      "A": "Đường kính lõi trong 50 μm, lớp bọc ngoài 250 μm, dùng LED phát sáng và tích tốc độ × khoảng cách ~1 Gbit/s·km.",
+      "B": "Đường kính lõi trong 9 μm, lớp bọc ngoài 125 μm, dùng điôt laze / APD và tích tốc độ × khoảng cách ~100 Gbit/s·km.",
+      "C": "Suy giảm 1 dB/100m ở tần số 100 MHz và chỉ hoạt động với bộ phát LED.",
+      "D": "Đường kính lõi trong 62,5 μm và không dùng được cho khoảng cách trên 80 mét."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_06",
+    "question": "Phát biểu nào sau đây SAI khi nói về thiết bị liên kết mạng theo mô hình OSI?",
+    "options": {
+      "A": "Bộ lặp (Repeater) hoạt động ở Lớp 1 (Vật lý), không đọc địa chỉ MAC/IP và không phân tách miền xung đột.",
+      "B": "Cầu nối (Bridge) và Switch Lớp 2 đọc địa chỉ MAC để lọc khung và phân tách miền xung đột.",
+      "C": "Bộ định tuyến (Router) hoạt động ở Lớp 3 (Mạng), đọc địa chỉ IP và phân tách cả miền xung đột lẫn miền quảng bá.",
+      "D": "Bộ lặp (Repeater) hoạt động ở Lớp 7 để chuyển đổi hoàn toàn hai kiến trúc giao thức khác nhau như Modbus RTU sang Ethernet."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "adv_07",
+    "question": "Trong mạng PROFIBUS-DP (truyền dẫn RS-485), hệ thống sử dụng cơ chế truy nhập bus kết hợp nào để vừa cho phép nhiều trạm chủ hoạt động bình đẳng vừa trao đổi dữ liệu nhanh với các thiết bị vào/ra phân tán?",
+    "options": {
+      "A": "CSMA/CD giữa các trạm chủ và CSMA/CA giữa trạm chủ với trạm tớ.",
+      "B": "Token Passing (chuyển thẻ bài) giữa các trạm chủ (Master) kết hợp với Master/Slave giữa trạm chủ và các trạm tớ (Slave).",
+      "C": "TDMA thuần túy với khung tổng chạy trên mạch vòng tích cực.",
+      "D": "Phân xử bit trội/lặn không phá hủy theo ID 11 bit."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_08",
+    "question": "So sánh hai chế độ truyền của mạng Modbus chuẩn (Modbus RTU và Modbus ASCII) về biện pháp bảo toàn dữ liệu cả khung thông báo, cặp ghép nào sau đây đúng?",
+    "options": {
+      "A": "Modbus RTU dùng LRC, còn Modbus ASCII dùng CRC-16.",
+      "B": "Cả Modbus RTU và Modbus ASCII đều chỉ dùng 1 bit Parity và không có mã kiểm tra khung.",
+      "C": "Modbus RTU dùng CRC (CRC-16), còn Modbus ASCII dùng LRC.",
+      "D": "Modbus RTU dùng CRC-32 giống Ethernet, còn Modbus ASCII dùng CRC-15 giống CAN."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "adv_09",
+    "question": "Theo Hình 2.40 và mục 2.8.4 về chuẩn RS-485, bộ kích thích tín hiệu (driver) chuẩn phải đảm bảo cung cấp dòng tổng cộng tối thiểu bao nhiêu để nuôi đồng thời 2 điện trở đầu cuối 120 Ω mắc song song (25 mA) và 32 tải đơn vị (32 mA)?",
+    "options": {
+      "A": "10 mA.",
+      "B": "25 mA.",
+      "C": "60 mA.",
+      "D": "500 mA."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "adv_10",
+    "question": "Hệ thống bus công nghiệp nào sau đây nằm ở cấp thấp nhất (cấp cảm biến/chấp hành), sử dụng cáp dẹt màu vàng 2 lõi định hình (tải đồng thời dữ liệu và nguồn 30 VDC) với phương pháp mã hóa bit APM (Alternating Pulse Modulation)?",
+    "options": {
+      "A": "AS-i (Actuator-Sensor Interface).",
+      "B": "PROFIBUS-FMS.",
+      "C": "Foundation Fieldbus HSE.",
+      "D": "Industrial Ethernet 100BASE-FX."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "adv_11",
+    "question": "Trong bảng cấu trúc mã căn cước 11-bit của DeviceNet (Bảng 4.5), khoảng giá trị nào bị qui định là KHÔNG HỢP LỆ?",
+    "options": {
+      "A": "000 - 3FF (Nhóm 1).",
+      "B": "400 - 5FF (Nhóm 2).",
+      "C": "600 - 7BF (Nhóm 3).",
+      "D": "7F0 - 7FF."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "adv_12",
+    "question": "Tất cả các phương pháp truy nhập bus sau đây đều mang tính tiền định / kiểm soát (thích hợp điều khiển thời gian thực cứng), NGOẠI TRỪ phương pháp nào?",
+    "options": {
+      "A": "Master/Slave (Chủ/Tớ).",
+      "B": "TDMA (Phân chia thời gian).",
+      "C": "Token Passing (Chuyển thẻ bài).",
+      "D": "CSMA/CD (trên Ethernet chuẩn dùng Hub chia sẻ)."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "adv_13",
+    "question": "Trong chuẩn phần mềm tích hợp hệ thống OPC (OLE for Process Control), lợi ích kiến trúc nổi bật nhất khi kết nối M phần mềm SCADA/HMI với N loại thiết bị PLC khác nhau là gì?",
+    "options": {
+      "A": "Loại bỏ hoàn toàn cáp truyền dẫn vật lý ở cấp trường.",
+      "B": "Giảm số lượng trình điều khiển (driver) cần phát triển từ M × N xuống còn M + N thông qua giao diện chuẩn OPC Client/Server.",
+      "C": "Thay thế trực tiếp chuẩn RS-485 bằng giao thức CSMA/CA.",
+      "D": "Tăng tốc độ truyền của cáp MBP lên 100 Mbit/s."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_14",
+    "question": "Theo Bảng 2.7 về chiều dài cáp dẫn theo chuẩn IEC 1158-2 (MBP), với bộ cung cấp nguồn Kiểu IV (24 V) có tổng dòng tiêu hao tối đa 500 mA, chiều dài tối đa của đoạn cáp có tiết diện 0,8 mm² và 1,5 mm² lần lượt là bao nhiêu?",
+    "options": {
+      "A": "900 m (0,8 mm²) và 1000 m (1,5 mm²).",
+      "B": "400 m (0,8 mm²) và 500 m (1,5 mm²).",
+      "C": "650 m (0,8 mm²) và 1900 m (1,5 mm²).",
+      "D": "1300 m (0,8 mm²) và 1500 m (1,5 mm²)."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "adv_15",
+    "question": "Sự khác biệt cơ bản nhất về mặt điện học giữa chuẩn RS-485 và chuẩn RS-422 là gì?",
+    "options": {
+      "A": "RS-485 dùng tín hiệu không đối xứng giống RS-232, còn RS-422 dùng tín hiệu vi sai.",
+      "B": "RS-485 có dải điện áp chế độ chung V_CM rộng hơn (-7V đến +12V so với ±7V), trở kháng đầu vào lớn gấp 3 lần và cho phép ghép nối đa điểm 32 trạm (nhiều trạm phát/thu nhờ chế độ tri-state) thay vì chỉ 1 phát – 10 thu.",
+      "C": "RS-422 cho phép nối tới 126 trạm không cần bộ lặp, còn RS-485 chỉ nối được tối đa 10 trạm.",
+      "D": "RS-485 chỉ hoạt động ở tốc độ cố định 31,25 kbit/s, còn RS-422 chạy 100 Mbit/s."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_16",
+    "question": "Trong mạng Foundation Fieldbus H1 (31,25 kbit/s), thành phần nào chịu trách nhiệm điều phối lịch trình truyền thông định kỳ (lệnh CD) và cấp phát quyền truyền không định kỳ (thẻ bài Pass Token PT) trên một đoạn bus?",
+    "options": {
+      "A": "Bộ lặp tín hiệu (Repeater).",
+      "B": "Bộ lập lịch tích cực đường truyền LAS (Link Active Scheduler).",
+      "C": "Cầu nối địa chỉ MAC (Bridge).",
+      "D": "Máy chủ OPC HDA."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_17",
+    "question": "Phát biểu nào sau đây KHÔNG ĐÚNG về mã hóa bit Manchester (dùng trong Ethernet 10 Mbit/s và chuẩn MBP IEC 1158-2)?",
+    "options": {
+      "A": "Luôn có sự chuyển đổi mức điện áp ở giữa mỗi chu kỳ bit nên tự mang thông tin đồng bộ nhịp đồng hồ.",
+      "B": "Không chứa thành phần điện áp một chiều (DC = 0), thuận lợi cho việc cách ly và cấp nguồn đồng thời trên đường dữ liệu.",
+      "C": "Yêu cầu băng thông đường truyền gấp đôi so với tốc độ bit danh định.",
+      "D": "Bắt buộc phải kết hợp cơ chế nhồi bit (Bit Stuffing) sau mỗi 5 bit giống nhau liên tiếp mới có thể đồng bộ nhịp."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "adv_18",
+    "question": "Trong chuẩn IEC 61131-5 (Bảng 5.2 các khối chức năng giao tiếp CFB cho PLC), cặp khối chức năng nào được sử dụng cho mục đích điều khiển khóa liên động (interlocked control) giữa các thiết bị?",
+    "options": {
+      "A": "READ và WRITE.",
+      "B": "USEND và URCV.",
+      "C": "SEND và RCV.",
+      "D": "STATUS và USTATUS."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "adv_19",
+    "question": "So sánh khoảng cách Hamming (HD) và khả năng phát hiện lỗi giữa các phương pháp bảo toàn dữ liệu, nhận định nào sau đây chính xác?",
+    "options": {
+      "A": "Bit chẵn lẻ 1 chiều đạt HD = 2 (không phát hiện được 2 bit lỗi cùng lúc); Bit chẵn lẻ 2 chiều đạt HD = 4; còn CRC-15 của CAN đạt HD = 6.",
+      "B": "Bit chẵn lẻ 1 chiều đạt HD = 6, cao hơn cả mã vòng CRC.",
+      "C": "Cả bit chẵn lẻ 1 chiều, 2 chiều và CRC đều có HD = 2.",
+      "D": "Bit chẵn lẻ 2 chiều chỉ đạt HD = 1 nên không phát hiện được lỗi đơn."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "adv_20",
+    "question": "Trong cấu trúc khung bức điện lớp 2 (FDL) của PROFIBUS (Bảng 4.2), byte khởi đầu (Start Delimiter) nào đánh dấu khung có chiều dài thông tin thay đổi (1–246 byte dữ liệu, có kèm ô LE và LEr) và byte kết thúc ED có giá trị hex là bao nhiêu?",
+    "options": {
+      "A": "SD1 = 10H và ED = FFH.",
+      "B": "SD2 = 68H và ED = 16H.",
+      "C": "SD3 = A2H và ED = 00H.",
+      "D": "SD4 = DCH và ED = 68H."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_21",
+    "question": "Trong mạng PROFIBUS-PA sử dụng chuẩn MBP (IEC 1158-2), vai trò của thiết bị FDE (Fault Disconnection Equipment) tích hợp trong mỗi trạm là gì?",
+    "options": {
+      "A": "Tăng tốc độ truyền của mạng PA từ 31,25 kbit/s lên 12 Mbit/s.",
+      "B": "Tự động tách trạm đang gặp sự cố tiêu hao dòng quá lớn ra khỏi đoạn bus để không làm tê liệt toàn bộ đoạn mạng (với dòng dự trữ 9 mA mỗi đoạn).",
+      "C": "Chuyển đổi địa chỉ IP sang địa chỉ MAC trong mạng Ethernet.",
+      "D": "Mã hóa dữ liệu Modbus RTU thành chuỗi ASCII."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_22",
+    "question": "So sánh bốn loại cáp Ethernet 10 Mbit/s thông dụng trong Bảng 4.10 (10BASE5, 10BASE2, 10BASE-T, 10BASE-F), phát biểu nào sau đây SAI?",
+    "options": {
+      "A": "10BASE5 dùng cáp đồng trục dày, chiều dài đoạn tối đa 500 m và tối đa 100 trạm/đoạn.",
+      "B": "10BASE2 dùng cáp đồng trục mỏng, chiều dài đoạn tối đa 200 m và tối đa 30 trạm/đoạn.",
+      "C": "10BASE-T dùng đôi dây xoắn, chiều dài đoạn tối đa 100 m.",
+      "D": "10BASE-F dùng cáp quang nhưng chiều dài đoạn tối đa bị giới hạn ở 100 m và chỉ nối được tối đa 30 trạm."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "adv_23",
+    "question": "Một kỹ sư muốn nối một hệ thống PLC dùng PROFIBUS-DP với các thiết bị đo trường nằm trong khu vực có nguy cơ cháy nổ dùng PROFIBUS-PA. Vì sao việc ghép nối này có thể thực hiện đơn giản qua bộ DP/PA-Coupler hoặc DP/PA-Link?",
+    "options": {
+      "A": "Vì PROFIBUS-PA dùng chung giao thức lớp 2 (FDL) trở lên hoàn toàn giống PROFIBUS-DP, chỉ khác lớp vật lý (MBP IEC 1158-2 thay cho RS-485).",
+      "B": "Vì cả hai cùng chạy ở tốc độ 12 Mbit/s trên cùng loại cáp quang đơn chế độ.",
+      "C": "Vì PROFIBUS-PA là một biến thể của chuẩn CAN 2.0B.",
+      "D": "Vì PROFIBUS-PA chạy trực tiếp trên nền TCP/IP cổng 502."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "adv_24",
+    "question": "Theo Bảng 2.2 tóm tắt các thông số điện học của chuẩn RS-232, trở kháng đầu vào (với 3V <= V_I <= 25V) và điện dung tải tối đa cho phép có giá trị là bao nhiêu?",
+    "options": {
+      "A": "Trở kháng đầu vào 120 Ω và điện dung tải tối đa 100 pF.",
+      "B": "Trở kháng đầu vào từ 3 kΩ đến 7 kΩ và điện dung tải tối đa 2500 pF.",
+      "C": "Trở kháng đầu vào 12 kΩ và điện dung tải tối đa 10000 pF.",
+      "D": "Trở kháng đầu vào 50 Ω và điện dung tải tối đa 500 pF."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "adv_25",
+    "question": "Trong mô hình phân cấp tự động hóa công nghiệp (tháp CIM) và lựa chọn bus trường, cặp ghép giữa cấp độ/ứng dụng với hệ thống bus phù hợp nhất là gì?",
+    "options": {
+      "A": "Cấp cảm biến/chấp hành đơn giản (bit I/O): AS-i; Cấp trường điều khiển quá trình cháy nổ: PROFIBUS-PA / FF-H1; Cấp giám sát / bus hệ thống: Industrial Ethernet.",
+      "B": "Cấp cảm biến/chấp hành đơn giản: Industrial Ethernet 100BASE-FX; Cấp quản lý xí nghiệp ERP: AS-i.",
+      "C": "Cấp điều khiển quá trình cháy nổ EEx ia: RS-232 dài 1500m; Cấp chấp hành: TCP/IP.",
+      "D": "Cấp trường tốc độ cao 12 Mbit/s: MBP 31,25 kbit/s; Cấp giám sát: AS-i."
+    },
+    "answer": "A"
+  }
+]

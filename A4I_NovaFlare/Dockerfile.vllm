@@ -1,0 +1,80 @@
+# ==============================================================================
+# DOCKERFILE.VLLM — TRIỂN KHAI SIÊU TỐC TRÊN NVIDIA A30 (24GB) / L40 & L40S (48GB)
+# Tổng tham số bên trong Container: ~5.23B <= 7.0B (100% MIT / Apache-2.0, 0% file thừa!)
+#   - BGE-M3 (0.568B GPU BF16) + BGE-Reranker-v2-M3 (0.568B GPU BF16, max_len=2048)
+#   - Qwen3-4B-Instruct-2507 (4.022B vLLM BF16 + Prefix Caching + CUDA Graph + Batch 16)
+#   - OCR 2D Toán học Offline: VietOCR (0.019B) + RapidOCR-Det (0.002B) + MFD-1.5 (0.019B) + MFR-1.5 (0.029B)
+#   - Kho Vector GPU vectors.pt (< 2ms) + 4 Cải tiến RAG + Safe Python Math Evaluator (0 tham số phụ)
+# LƯU Ý: Chạy `python scripts/download_models.py --include-hf-bf16` trước khi build image này.
+# Cuộc thi: AI4Industry Challenge 2026 — Đội NovaFlare
+# ==============================================================================
+
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    OFFLINE_MODE=1 \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    HF_DATASETS_OFFLINE=1 \
+    NOVAFLARE_READONLY=1 \
+    TOKENIZERS_PARALLELISM=false \
+    VLLM_NO_USAGE_STATS=1 \
+    DO_NOT_TRACK=1 \
+    VLLM_WORKER_MULTIPROC_METHOD=spawn
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3.11 \
+    python3.11-venv \
+    python3.11-dev \
+    python3-pip \
+    build-essential \
+    libgomp1 \
+    libgl1 \
+    libglib2.0-0 \
+    && ln -sf /usr/bin/python3.11 /usr/bin/python \
+    && ln -sf /usr/bin/python3.11 /usr/bin/python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3.11 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+RUN pip install --upgrade pip setuptools wheel
+
+# Cài đặt vLLM (tự kéo PyTorch CUDA 12.4 tương thích A30 sm_80 và L40/L40S sm_89)
+RUN pip install "vllm>=0.7.3,<0.10.0"
+
+COPY requirements.txt /tmp/requirements.txt
+# Không cần biên dịch llama-cpp-python trong image vLLM để giảm thời gian build & dung lượng image
+RUN grep -v "llama-cpp-python" /tmp/requirements.txt > /tmp/requirements_vllm.txt \
+    && pip install -r /tmp/requirements_vllm.txt \
+    && pip install --no-deps vietocr
+
+WORKDIR /app
+
+COPY config.yaml /app/config.yaml
+COPY src/ /app/src/
+COPY web/ /app/web/
+COPY scripts/ /app/scripts/
+COPY tests/ /app/tests/
+COPY training/ /app/training/
+COPY data/ /app/data/
+COPY vector_store/ /app/vector_store/
+
+# Chỉ COPY chính xác các mô hình chạy thật trên vLLM BF16 + OCR 2D (~5.23B <= 7.0B, 0 file .gguf thừa!)
+COPY models/bge-m3/ /app/models/bge-m3/
+COPY models/bge-reranker-v2-m3/ /app/models/bge-reranker-v2-m3/
+COPY models/vietocr/ /app/models/vietocr/
+COPY models/math_ocr/ /app/models/math_ocr/
+COPY models/qwen3-4b-instruct-2507-hf/ /app/models/qwen3-4b-instruct-2507-hf/
+
+RUN mkdir -p /app/data_train /app/submissions /app/models/hf_cache
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)" || exit 1
+
+CMD ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]

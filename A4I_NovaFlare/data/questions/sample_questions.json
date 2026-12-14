@@ -1,0 +1,57 @@
+[
+  {
+    "id": 1,
+    "question": "Máy chủ SCADA tại địa chỉ 192.168.20.15 (VLAN 20) không thể kết nối Modbus TCP tới PLC tại địa chỉ 192.168.10.25 (VLAN 10) và báo lỗi Connection Timed Out, mặc dù một màn hình HMI cục bộ có IP 192.168.10.50 vẫn ping và đọc dữ liệu từ PLC này bình thường. Giả sử ACL trên Switch Layer 3 đã mở cổng hợp lệ, nguyên nhân nào dưới đây là phù hợp nhất?",
+    "options": {
+      "A": "PLC đang bị trùng địa chỉ IP với một thiết bị khác trong dải mạng VLAN 20.",
+      "B": "Thông số Default Gateway trên PLC bị bỏ trống hoặc chưa cấu hình đúng về địa chỉ 192.168.10.1.",
+      "C": "PLC không hỗ trợ mã hàm Function Code 0x03 khi giao tiếp xuyên qua Switch Layer 3.",
+      "D": "Chu kỳ quét của màn hình HMI cục bộ đang đặt ở mức 200 ms làm khóa toàn bộ cổng vật lý của PLC."
+    },
+    "answer": "B"
+  },
+  {
+    "id": 2,
+    "question": "Khi máy chủ SCADA gửi lệnh đọc dữ liệu từ đồng hồ đo năng lượng chuẩn RS-485 thông qua bộ chuyển đổi Modbus TCP-sang-RTU Gateway, kết nối TCP tới cổng 502 vẫn thành công nhưng hệ thống nhận về mã lỗi ngoại lệ 0x0B (Gateway Target Device Failed to Respond). Kỹ sư cần ưu tiên kiểm tra vấn đề nào?",
+    "options": {
+      "A": "Đổi cổng giao tiếp trên tường lửa nội bộ từ TCP 502 sang UDP 502.",
+      "B": "Giảm địa chỉ thanh ghi cần đọc đi 1 đơn vị do lệch chuẩn đánh địa chỉ 0-based và 1-based.",
+      "C": "Kiểm tra đường truyền RS-485, tốc độ Baud/Parity và đối chiếu trường Unit ID (1 đến 247) khớp với địa chỉ Slave.",
+      "D": "Tăng thông số TCP Keep-Alive trên bộ chuyển đổi Gateway từ 30 giây lên 7200 giây."
+    },
+    "answer": "C"
+  },
+  {
+    "id": 3,
+    "question": "Một bộ PLC cỡ nhỏ giới hạn tối đa 8 kết nối TCP đồng thời. Sau vài lần máy trạm SCADA khởi động lại đột ngột do mất điện mà không đóng phiên bằng cờ TCP FIN, PLC từ chối mọi yêu cầu kết nối mới bằng gói tin TCP RST. Giải pháp cấu hình nào giúp giải phóng các kết nối treo (zombie sockets) hiệu quả nhất?",
+    "options": {
+      "A": "Kích hoạt tính năng TCP Keep-Alive trên PLC với thời gian chờ kiểm tra khoảng 30 giây.",
+      "B": "Chuyển cổng kết nối giữa các Switch công nghiệp sang chế độ Access thuộc VLAN 99.",
+      "C": "Đổi Subnet Mask của VLAN 10 từ 255.255.255.0 sang 255.255.0.0 để mở rộng không gian socket.",
+      "D": "Thay đổi mã hàm đọc dữ liệu từ 0x03 sang 0x06 để ép PLC xóa bộ đệm phiên truyền thông."
+    },
+    "answer": "A"
+  },
+  {
+    "id": 4,
+    "question": "Trong quá trình chạy thử nghiệm, SCADA kết nối trực tiếp tới PLC qua Modbus TCP và nhận được phản hồi ngoại lệ mã 0x02 (Illegal Data Address) khi cố gắng đọc thanh ghi Holding Register đầu tiên (40001). Nguyên nhân kỹ thuật phổ biến gây ra lỗi này là gì?",
+    "options": {
+      "A": "CPU của PLC đang bận ghi dữ liệu vào bộ nhớ EEPROM nên tạm thời từ chối truy cập.",
+      "B": "Cổng Trunk giữa hai Switch công nghiệp chưa đồng bộ cấu hình Native VLAN 99.",
+      "C": "Trường Unit ID trong khung truyền Modbus TCP bị đặt ngoài phạm vi từ 1 đến 247.",
+      "D": "Truy cập vùng nhớ chưa được khai báo trên PLC hoặc nhầm lẫn độ lệch địa chỉ giữa chuẩn 1-based (40001) và offset 0-based (0x0000)."
+    },
+    "answer": "D"
+  },
+  {
+    "id": 5,
+    "question": "Theo quy hoạch phân vùng mạng công nghiệp tiêu chuẩn trong tài liệu, để máy chủ SCADA thu thập dữ liệu từ phân vùng PLC_Control một cách an toàn, danh sách kiểm soát truy cập (ACL) liên VLAN chỉ nên cho phép kết nối như thế nào?",
+    "options": {
+      "A": "Từ VLAN 30 (192.168.30.0/24) sang VLAN 20 (192.168.20.0/24) qua mọi cổng TCP/UDP.",
+      "B": "Từ VLAN 10 (192.168.10.0/24) sang VLAN 99 qua giao thức quảng bá Gratuitous ARP.",
+      "C": "Từ VLAN 20 (192.168.20.0/24) sang VLAN 10 (192.168.10.0/24) qua cổng TCP 502.",
+      "D": "Từ VLAN 20 (192.168.20.0/24) sang VLAN 30 (192.168.30.0/24) qua cổng TCP 7200."
+    },
+    "answer": "C"
+  }
+]

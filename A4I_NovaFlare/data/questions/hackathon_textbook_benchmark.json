@@ -1,0 +1,222 @@
+[
+  {
+    "id": "textbook_01",
+    "question": "Trong mô hình phân cấp tự động hóa xí nghiệp công nghiệp (tháp CIM 5 cấp), hệ thống bus trường (Fieldbus) đóng vai trò chủ yếu trong việc ghép nối truyền thông giữa hai cấp nào?",
+    "options": {
+      "A": "Giữa cấp quản lý công ty và cấp điều hành sản xuất thông qua mạng diện rộng WAN.",
+      "B": "Giữa cấp chấp hành (cảm biến, cơ cấu chấp hành) và cấp điều khiển (PLC, bộ điều khiển số).",
+      "C": "Chỉ kết nối nội bộ giữa các máy chủ cơ sở dữ liệu kế toán ERP của doanh nghiệp.",
+      "D": "Chỉ dùng để truyền tín hiệu video giám sát an ninh từ cổng nhà máy về phòng bảo vệ."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "textbook_02",
+    "question": "So với phương pháp nối dây điểm-điểm truyền tín hiệu tương tự chuẩn dòng 4–20 mA cổ điển, việc ứng dụng mạng truyền thông công nghiệp truyền bit nối tiếp mang lại ưu điểm kỹ thuật nổi bật nào?",
+    "options": {
+      "A": "Tăng số lượng lõi cáp đồng phải kéo riêng rẽ từ từng cảm biến về tủ điều khiển trung tâm.",
+      "B": "Loại bỏ hoàn toàn nhu cầu sử dụng bộ vi xử lý trong các thiết bị đo và điều khiển hiện trường.",
+      "C": "Giảm đáng kể chi phí dây dẫn, tăng độ tin cậy truyền số và cho phép cấu hình, chẩn đoán lỗi thiết bị từ xa.",
+      "D": "Không cần tuân theo bất kỳ quy tắc giao thức truyền thông hay đồng bộ hóa khung truyền nào."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "textbook_03",
+    "question": "Trong kỹ thuật truyền thông số công nghiệp, chế độ truyền tải cho phép hai trạm đều có thể thu và phát dữ liệu nhưng tại mỗi thời điểm chỉ truyền được theo một chiều duy nhất được gọi là gì?",
+    "options": {
+      "A": "Truyền đơn công (Simplex).",
+      "B": "Truyền song song bất đồng bộ đa kênh.",
+      "C": "Truyền hai chiều toàn phần (Full-Duplex).",
+      "D": "Truyền bán hai chiều (Half-Duplex)."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "textbook_04",
+    "question": "Vì sao phần lớn các hệ thống bus trường công nghiệp tiêu biểu chỉ thực hiện 3 lớp (Lớp 1 Vật lý, Lớp 2 Liên kết dữ liệu và Lớp 7 Ứng dụng) thay vì đầy đủ cả 7 lớp theo mô hình tham chiếu OSI?",
+    "options": {
+      "A": "Để giảm chiều dài khung truyền, giảm chi phí xử lý giao thức và đáp ứng nghiêm ngặt tính năng thời gian thực.",
+      "B": "Vì các thiết bị công nghiệp không bao giờ cần kiểm tra lỗi khung truyền hay quy định mức điện áp vật lý.",
+      "C": "Vì mô hình tham chiếu OSI cấm các mạng công nghiệp sử dụng cáp xoắn đôi và cáp sợi quang.",
+      "D": "Để ép buộc mọi cảm biến nhị phân đều phải tự thực hiện định tuyến liên mạng toàn cầu."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "textbook_05",
+    "question": "Trong đánh giá bảo toàn dữ liệu, nếu một bộ mã kiểm tra lỗi khung truyền có khoảng cách Hamming tối thiểu là d_min = 4 thì khả năng phát hiện lỗi sai bit độc lập chắc chắn đạt tối đa bao nhiêu bit?",
+    "options": {
+      "A": "Chỉ phát hiện được duy nhất lỗi 1 bit.",
+      "B": "Phát hiện chắc chắn mọi lỗi sai lên tới 8 bit trong cùng một khung truyền.",
+      "C": "Phát hiện chắc chắn mọi lỗi sai từ 1 đến 3 bit (theo công thức e = d_min - 1).",
+      "D": "Không thể phát hiện lỗi mà chỉ dùng để nén chiều dài bức điện."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "textbook_06",
+    "question": "Phương pháp mã hóa bit Manchester được ưa chuộng trong nhiều chuẩn mạng công nghiệp (như Ethernet 10Base-T hoặc chuẩn vật lý MBP IEC 1158-2) chủ yếu nhờ đặc tính kỹ thuật nào sau đây?",
+    "options": {
+      "A": "Mỗi bit luôn có sườn chuyển mức tín hiệu ở giữa chu kỳ bit giúp tự đồng bộ nhịp xung clock và triệt tiêu thành phần một chiều (DC).",
+      "B": "Giữ nguyên mức điện áp cao liên tục suốt nhiều chu kỳ khi truyền chuỗi các bit 1 liên tiếp giống mã NRZ.",
+      "C": "Giảm tần số tín hiệu trên đường dây xuống bằng một phần tư tốc độ truyền bit danh định.",
+      "D": "Chỉ cần sử dụng một sợi dây dẫn đơn duy nhất mà không cần dây quy chiếu hay vi sai."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "textbook_07",
+    "question": "Theo chuẩn truyền dẫn chênh lệch đối xứng RS-485 (EIA-485) cơ bản không dùng bộ lặp (Repeater), số lượng trạm thu phát tiêu chuẩn (1 Unit Load) tối đa trên một đoạn dây bus và chiều dài cáp tối đa đạt khoảng bao nhiêu?",
+    "options": {
+      "A": "Tối đa 2 trạm điểm-nối-điểm với chiều dài cáp không quá 15 mét.",
+      "B": "Tối đa 8 trạm bắt buộc nối theo cấu trúc hình sao qua Hub quang trung tâm.",
+      "C": "Tối đa 1024 trạm trên một đoạn cáp đồng trục dài 50 kilomet không cần điện trở đầu cuối.",
+      "D": "Tối đa 32 trạm thu phát trên một đoạn bus với chiều dài cáp tối đa khoảng 1200 mét ở tốc độ thấp."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "textbook_08",
+    "question": "Khi mở rộng chiều dài đường truyền và tăng số lượng trạm vượt quá giới hạn vật lý của một đoạn bus RS-485 mà vẫn giữ nguyên giao thức truyền thông, thiết bị liên kết mạng nào hoạt động ở Lớp 1 (Lớp Vật lý) được sử dụng để khuếch đại và tái tạo sườn xung tín hiệu?",
+    "options": {
+      "A": "Bộ chuyển đổi cổng giao thức ứng dụng (Gateway).",
+      "B": "Bộ lặp tín hiệu (Repeater).",
+      "C": "Bộ định tuyến liên mạng (Router).",
+      "D": "Máy chủ quản trị tên miền (DNS Server)."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "textbook_09",
+    "question": "Trong họ giao thức Profibus, biến thể nào được thiết kế chuyên biệt với chuẩn truyền dẫn MBP (IEC 1158-2) tốc độ 31.25 kbit/s, cho phép cấp nguồn trên đường truyền và đảm bảo an toàn tia lửa nội tại (Ex) trong công nghiệp hóa chất, dầu khí?",
+    "options": {
+      "A": "Profibus-FMS.",
+      "B": "Profibus-DP.",
+      "C": "Profibus-PA.",
+      "D": "Modbus ASCII."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "textbook_10",
+    "question": "Cơ chế kiểm soát truy nhập môi trường truyền (MAC) của mạng Profibus khi có nhiều trạm chủ (Multi-Master) kết hợp với các trạm tớ (Slave) hoạt động theo nguyên tắc lai ghép nào?",
+    "options": {
+      "A": "Đa truy nhập cảm nhận sóng mang phát hiện xung đột (CSMA/CD) thuần túy giữa mọi trạm chủ và trạm tớ.",
+      "B": "Các trạm tớ tự do chiếm đường bus bất kỳ lúc nào dựa trên địa chỉ MAC 48-bit.",
+      "C": "Truyền khung tổng dịch bit nối tiếp qua mạch vòng vật lý khép kín giống hệt hệ thống Interbus.",
+      "D": "Trao thẻ bài (Token Passing) theo vòng logic giữa các trạm chủ kết hợp hỏi tuần tự chủ-tớ (Master/Slave) với các trạm tớ."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "textbook_11",
+    "question": "Trong mạng CAN (Controller Area Network), khi hai hay nhiều nút cùng bắt đầu phát bức điện đồng thời lên đường bus rỗi, việc phân xử quyền ưu tiên truy nhập bus không phá hủy (CSMA/NBA hay CSMA/CA) dựa trên nguyên lý nào?",
+    "options": {
+      "A": "Nút nào có địa chỉ IP tĩnh lớn hơn sẽ phát tín hiệu gây nhiễu hủy toàn bộ khung truyền trên mạng.",
+      "B": "So sánh từng bit của trường mã căn cước đối tượng (Identifier); mức bit trội (dominant, logic 0) lấn át mức bit lặn (recessive, logic 1) nên bức điện có Identifier nhỏ hơn thắng cuộc mà không mất dữ liệu.",
+      "C": "Trạm chủ trung tâm lần lượt gửi thẻ bài Token tới từng nút theo thứ tự địa chỉ vật lý từ 1 đến 127.",
+      "D": "Cả hai nút đều dừng phát ngay lập tức và chờ một khoảng thời gian ngẫu nhiên theo thuật toán Backoff của Ethernet."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "textbook_12",
+    "question": "Hệ thống mạng công nghiệp DeviceNet sử dụng nền tảng Lớp Vật lý và Lớp Liên kết dữ liệu của hệ thống bus nào, đồng thời quy định số nút tối đa và các mức tốc độ truyền chuẩn ra sao?",
+    "options": {
+      "A": "Dựa trên nền tảng CAN, hỗ trợ tối đa 64 nút với ba mức tốc độ chuẩn 125 kbit/s, 250 kbit/s và 500 kbit/s.",
+      "B": "Dựa trên nền tảng Interbus mạch vòng, hỗ trợ tối đa 512 nút ở tốc độ cố định 100 Mbit/s.",
+      "C": "Dựa trên chuẩn cáp đồng trục TokenBus IEEE 802.4 với tốc độ duy nhất 31.25 kbit/s.",
+      "D": "Dựa trên chuẩn RS-232 điểm-điểm, chỉ kết nối được tối đa 2 thiết bị ở tốc độ 9.6 kbit/s."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "textbook_13",
+    "question": "Điểm khác biệt cốt lõi giữa hai chế độ truyền dẫn Modbus RTU và Modbus ASCII trên đường truyền nối tiếp là gì?",
+    "options": {
+      "A": "Modbus RTU dùng ký tự dấu hai chấm ':' để mở đầu khung và mã kiểm tra LRC, còn Modbus ASCII dùng khoảng lặng 3.5 ký tự và CRC-16.",
+      "B": "Modbus RTU sử dụng cơ chế ngang hàng Multi-Master còn Modbus ASCII chỉ chạy trên cáp quang.",
+      "C": "Modbus ASCII có hiệu suất truyền tải dữ liệu cao gấp đôi Modbus RTU ở cùng tốc độ Baud.",
+      "D": "Modbus RTU mã hóa dữ liệu nhị phân 8-bit mật độ cao, phân cách khung bằng khoảng lặng tối thiểu 3.5 ký tự và dùng kiểm tra lỗi CRC-16; còn Modbus ASCII biểu diễn mỗi byte bằng 2 ký tự ASCII Hex và kiểm tra lỗi bằng LRC."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "textbook_14",
+    "question": "Hệ thống bus trường Interbus đạt được tính tiền định thời gian thực rất cao và hiệu suất truyền dữ liệu hữu ích lớn nhờ kiến trúc cấu trúc mạng và giao thức đặc trưng nào?",
+    "options": {
+      "A": "Cấu trúc đường thẳng thụ động kết hợp phân xử tranh chấp CSMA/CD ngẫu nhiên.",
+      "B": "Cấu trúc mạng lưới không dây đa bước nhảy (Wireless Mesh) sử dụng sóng hồng ngoại.",
+      "C": "Cấu trúc mạch vòng tích cực (Active Ring) đi qua thanh ghi dịch của từng trạm kết hợp phương thức truyền khung tổng (Summation Frame).",
+      "D": "Mỗi trạm tớ được cấp một sóng mang tần số vô tuyến riêng biệt theo phương pháp FDMA."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "textbook_15",
+    "question": "Hệ thống AS-i (Actuator-Sensor Interface) ở cấp thấp nhất của tháp tự động hóa sử dụng loại cáp đặc trưng và phương pháp điều chế tín hiệu nào để vừa cấp nguồn vừa truyền dữ liệu trên cùng 2 sợi dây?",
+    "options": {
+      "A": "Cáp quang đa mốt kết hợp điều chế bước sóng quang WDM.",
+      "B": "Cáp dẹt 2 dây không bọc kim (thường màu vàng) kết hợp phương pháp điều chế xung dòng xoay chiều APM (Alternating Pulse Modulation).",
+      "C": "Cáp xoắn 8 sợi chuẩn Cat6A kết hợp nguồn PoE 48V và mã hóa 8B/10B.",
+      "D": "Cáp đồng trục dày RG-8 kết hợp điều chế biên độ cầu phương 64-QAM."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "textbook_16",
+    "question": "Trong hệ thống Foundation Fieldbus H1, thành phần giữ vai trò điều phối trung tâm việc truy nhập đường bus cho cả dữ liệu tuần hoàn (định kỳ) lẫn không tuần hoàn (bất thường) được gọi là gì?",
+    "options": {
+      "A": "Bộ lập lịch liên kết tích cực LAS (Link Active Scheduler).",
+      "B": "Bộ phân giải địa chỉ động DHCP Relay Agent.",
+      "C": "Bộ lặp quang học thụ động (Optical Splitter).",
+      "D": " Thanh ghi dịch vòng tổng hợp (Summation Shift Register)."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "textbook_17",
+    "question": "Nguyên nhân chính khiến mạng Ethernet chuẩn IEEE 802.3 cổ điển dùng Hub chia sẻ môi trường truyền gặp khó khăn khi áp dụng trực tiếp xuống cấp điều khiển thời gian thực nghiêm ngặt là gì?",
+    "options": {
+      "A": "Tốc độ truyền bit tối đa của Ethernet thấp hơn tất cả các mạng AS-i và HART.",
+      "B": "Ethernet không cho phép truyền các gói dữ liệu lớn hơn 8 byte.",
+      "C": "Khung truyền Ethernet không có trường kiểm tra lỗi FCS (CRC-32).",
+      "D": "Cơ chế truy nhập ngẫu nhiên CSMA/CD gây ra xung đột và thời gian chờ phát lại bất định khi tải mạng tăng cao."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "textbook_18",
+    "question": "Giải pháp hạ tầng kỹ thuật cơ bản nào giúp mạng Ethernet công nghiệp hiện đại loại bỏ hoàn toàn xung đột gói tin trên đường vật lý và cải thiện mạnh mẽ tính năng thời gian thực?",
+    "options": {
+      "A": "Thay thế toàn bộ Switch bằng các bộ lặp Hub đồng trục 10Base5 nối tiếp nhau.",
+      "B": "Giảm tốc độ truyền của tất cả các cổng mạng từ 100 Mbit/s xuống 1.2 kbit/s.",
+      "C": "Sử dụng công nghệ chuyển mạch toàn phần (Switched Ethernet) ở chế độ truyền hai chiều toàn phần (Full-Duplex) kết hợp gắn nhãn độ ưu tiên IEEE 802.1p/Q.",
+      "D": "Loại bỏ địa chỉ MAC phần cứng trên toàn bộ các bộ điều khiển PLC."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "textbook_19",
+    "question": "Trong tích hợp hệ thống điều khiển giám sát công nghiệp (Chương 5), chuẩn giao tiếp phần mềm OPC (OLE for Process Control) cổ điển ra đời nhằm giải quyết bài toán cốt lõi nào?",
+    "options": {
+      "A": "Cung cấp giao diện phần mềm chuẩn hóa (dựa trên COM/DCOM) giúp các phần mềm SCADA/HMI trao đổi dữ liệu với thiết bị của nhiều hãng khác nhau mà không phải viết driver riêng cho từng cặp ứng dụng - thiết bị.",
+      "B": "Thay thế hoàn toàn lớp cáp vật lý RS-485 dưới hiện trường bằng giao thức âm thanh.",
+      "C": "Giới hạn mỗi nhà máy chỉ được phép mua PLC và phần mềm giám sát của một nhà sản xuất duy nhất.",
+      "D": "Mã hóa ổ cứng máy trạm kỹ thuật để thay thế hệ điều hành thời gian thực của PLC."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "textbook_20",
+    "question": "Tại sao ở hai đầu mút vật lý của một đoạn đường trục (bus line) truyền dẫn tốc độ cao dùng cáp xoắn đôi RS-485 (như Profibus-DP hay Modbus RTU) bắt buộc phải lắp đặt các điện trở đầu cuối (Termination Resistors) phù hợp trở kháng đặc tính của cáp?",
+    "options": {
+      "A": "Để chuyển đổi khung truyền nhị phân sang văn bản mã hóa Base64.",
+      "B": "Để hạ điện áp nguồn xoay chiều 220VAC xuống 5VDC nuôi trực tiếp động cơ công suất lớn.",
+      "C": "Để tự động gán địa chỉ trạm Slave tăng dần cho từng PLC trên mạng.",
+      "D": "Để triệt tiêu hiện tượng phản xạ sóng tín hiệu ở cuối đường dây gây méo dạng xung và sai lệch bit dữ liệu."
+    },
+    "answer": "D"
+  }
+]

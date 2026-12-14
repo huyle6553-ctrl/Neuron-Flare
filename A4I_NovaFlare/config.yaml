@@ -1,0 +1,171 @@
+# ==============================================================================
+# CẤU HÌNH HỆ THỐNG RAG + DUAL-LLM OFFLINE - AI4INDUSTRY CHALLENGE 2026
+# Kiến trúc AutoHardwareRuntime (Giai đoạn A):
+#   - Windows / GPU 6-8GB : Fast llama.cpp (logits_all=False, Dual-LLM 6.720B < 7.0B)
+#   - Linux A30 / L40S    : vLLM BF16 (Prefix Caching, CUDA Graph, Batch 16, 5.177B / 6.720B < 7.0B)
+# Thành phần mô hình (100% MIT / Apache-2.0):
+#   - OCR (Ingest)   : VietOCR vgg_seq2seq              (0.019B, MIT)
+#   - Embedding      : BAAI/bge-m3                      (0.568B, MIT, Auto CPU/GPU)
+#   - Reranker       : BAAI/bge-reranker-v2-m3          (0.568B, Apache-2.0, Auto GPU BF16/FP16)
+#   - LLM Chính      : Qwen/Qwen3-4B-Instruct-2507      (4.022B, Apache-2.0, vLLM BF16 / GGUF Q4_K_M)
+#   - LLM Kiểm chứng : Qwen/Qwen2.5-1.5B-Instruct       (1.543B, Apache-2.0, GGUF Q4_K_M khi chạy llama.cpp)
+#   => TỔNG CỘNG TOÀN HỆ THỐNG: 6.720B (< 7.000B, 100% MIT/Apache-2.0)
+# ==============================================================================
+
+project:
+  name: "A4I_NovaFlare"
+  active_profile: "dual_6_7b"
+  max_param_budget_billion: 7.0
+
+paths:
+  data_train_dir: "data_train"
+  raw_data_dir: "data/raw"
+  processed_data_dir: "data/processed"
+  catalog_manifest: "data/catalog_manifest.json"
+  questions_file: "data/questions/sample_questions.json"
+  vector_store_dir: "vector_store"
+  suggestions_db: "vector_store/suggestions.db"
+  models_cache_dir: "models/hf_cache"
+
+runtime:
+  # Tự động bật chế độ 100% Offline khi OFFLINE_MODE=1 hoặc HF_HUB_OFFLINE=1 (trong Docker)
+  offline_mode: false
+  seed: 42
+
+preprocessing:
+  # Ngưỡng ký tự tối thiểu trên 1 trang PDF để coi là trang chữ gốc; thấp hơn sẽ chạy OCR
+  min_chars_for_native_pdf: 40
+  ocr_dpi: 200
+  enable_ocr_for_scanned_pages: true
+  ocr_params_billion: 0.019
+  math_ocr_local_dir: "models/math_ocr"
+  math_ocr_mfd_params_billion: 0.019
+  math_ocr_mfr_params_billion: 0.029
+  rapidocr_det_params_billion: 0.002
+
+chunking:
+  chunk_size: 800
+  chunk_overlap: 150
+
+retrieval:
+  top_k_retrieval: 12
+  top_k_rerank: 4
+  rrf_k: 60
+  faiss_weight: 1.0
+  bm25_weight: 1.1
+  # Dùng query gốc cho bước Cross-Encoder Rerank để tránh 3 đáp án nhiễu kéo nhầm chunk sai
+  rerank_use_options: false
+  # auto: tự động nạp vectors.pt (~2-10 MB) lên GPU để nhân ma trận cosine < 2ms (rơi về FAISS CPU nếu không có GPU)
+  vector_device: "auto"
+  # --- Cải tiến RAG Giai đoạn B (0 tham số phụ, tối ưu độ chính xác 70% & Giải Sáng tạo) ---
+  enable_query_decomposition: true
+  max_subqueries: 3
+  subquery_rrf_weight: 0.55
+  enable_neighbor_expansion: true
+  neighbor_expand_top_k: 2
+  neighbor_max_chars: 420
+  enable_question_router: true
+  # Tối ưu truy xuất cho câu Chọn nhiều đáp án (Option-Aware Retrieval)
+  multi_choice_top_k_retrieval: 18
+  multi_choice_top_k_rerank: 6
+
+learning:
+  # Lưu vết Từ khóa -> Chunk ID thắng (TUYỆT ĐỐI KHÔNG cache cứng đáp án!)
+  enabled: true
+  # Chuyển thành true khi đóng gói Docker thi đấu để khóa ghi đĩa
+  read_only: false
+  keywords_file: "data/learned_keywords.json"
+  feedback_file: "data/feedback_review.jsonl"
+  max_entries: 500
+  min_margin_to_learn: 4.0
+  min_rerank_to_learn: 0.90
+  keyword_boost_weight: 0.35
+
+models:
+  embedding:
+    model_name: "BAAI/bge-m3"
+    local_dir: "models/bge-m3"
+    params_billion: 0.568
+    # auto: GPU BF16 trên A30/L40S (>= 11GB VRAM), CPU trên Laptop GPU 6-8GB để nhường VRAM cho LLM
+    device: "auto"
+    batch_size: 16
+    max_length: 1024
+    normalize_embeddings: true
+
+  reranker:
+    # BAAI/bge-reranker-v2-m3 hỗ trợ tiếng Việt kỹ thuật vượt trội (hỗ trợ tối đa 8192 token)
+    model_name: "BAAI/bge-reranker-v2-m3"
+    local_dir: "models/bge-reranker-v2-m3"
+    params_billion: 0.568
+    # auto: GPU BF16 trên Ampere/Ada/Blackwell (sm>=80), FP16 trên Turing, CPU nếu không có GPU
+    device: "auto"
+    use_fp16: true
+    batch_size: 8
+    # Laptop 8GB dùng 1024; A30 (24GB) / L40S (48GB) tự động mở rộng lên datacenter_max_length (2048)
+    max_length: 1024
+    datacenter_max_length: 2048
+
+  llm:
+    # --- LLM CHÍNH: Qwen3-4B-Instruct-2507 (4.022B, Apache-2.0) ---
+    # auto: tự chọn vLLM BF16 trên Linux A30/L40S (nếu có vllm + hf_local_dir), ngược lại dùng Fast llama.cpp
+    backend: "auto"
+    hf_model_name: "Qwen/Qwen3-4B-Instruct-2507"
+    hf_local_dir: "models/qwen3-4b-instruct-2507-hf"
+    repo_id: "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+    filename: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+    model_path: "models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+    params_billion: 4.022
+    device: "cuda"
+    n_gpu_layers: -1
+    n_ctx: 3584
+    n_batch: 512
+    n_threads: 6
+    flash_attn: true
+    temperature: 0.0
+    top_p: 1.0
+    max_tokens: 220
+    vllm:
+      # Khóa trần <= 0.72 trên A30 (24GB) và tính động theo VRAM còn trống thực tế -> 0% OOM
+      gpu_memory_utilization: 0.72
+      max_model_len: 8192
+      enable_prefix_caching: true
+      enforce_eager: false
+      batch_size: 16
+
+  verifier_llm:
+    # --- LLM KIỂM CHỨNG: Qwen2.5-1.5B-Instruct (1.543B, Apache-2.0, ~1.20GB VRAM Q4_K_M) ---
+    enabled: true
+    # Khi đã bật Math OCR 2D (MFD-1.5+MFR-1.5) trên GPU <= 10GB (RTX 5060 8GB):
+    # tự động chuyển Single-LLM Qwen3-4B để giữ tổng ~5.23B <= 7.0B và Peak VRAM <= 6.5 GB!
+    auto_disable_with_math_ocr: true
+    repo_id: "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
+    filename: "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    model_path: "models/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    params_billion: 1.543
+    device: "cuda"
+    n_gpu_layers: -1
+    n_ctx: 3072
+    n_batch: 512
+    n_threads: 6
+    flash_attn: true
+    temperature: 0.0
+    top_p: 1.0
+    max_tokens: 160
+    # Cơ chế Adaptive Dual-LLM Cross-Check:
+    # Nếu hiệu logprob (top1 - top2) của LLM chính >= ngưỡng này (3.5) => tự tin cao, chốt nhanh.
+    # Nếu thấp hơn => tự động kích hoạt CoT + LLM kiểm chứng (đồng thuận tuyệt đối mới ghi đè CoT).
+    confidence_margin_threshold: 3.5
+    primary_weight: 0.72
+    verifier_weight: 0.28
+    enable_option_shuffle: true
+    # Ngưỡng chấm điểm nhị phân cho Chọn nhiều đáp án (multi_choice) & Đúng/Sai (true_false)
+    multi_choice_pos_threshold: 1.5
+    multi_choice_neg_threshold: -1.5
+    multi_choice_primary_weight: 0.65
+    multi_choice_verifier_weight: 0.35
+    true_false_swap_margin: 3.0
+
+api:
+  host: "127.0.0.1"
+  port: 8000
+  suggestion_limit: 6

@@ -1,0 +1,40 @@
+# ==============================================================================
+# .gitignore - AI4Industry Challenge 2026 (NovaFlare RAG <= 5B/7B)
+# Chặn đẩy môi trường ảo, bộ nhớ đệm và file trọng số nặng lên GitHub
+# ==============================================================================
+
+# Môi trường ảo & bộ nhớ đệm cục bộ trong thư mục dự án
+.venv/
+.venv_gpu/
+.python312/
+.tools/
+.cache/
+.uv_cache/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Trọng số mô hình Offline (tải lại dễ dàng bằng `python scripts/download_models.py`)
+models/*
+!models/.gitkeep
+!models/README.md
+
+# Bộ nhớ đệm chỉ mục lớn (có thể tạo lại bằng `python src/ingest.py`)
+vector_store/*.index
+vector_store/*.pkl
+vector_store/*.pt
+vector_store/*.db
+vector_store/*.json
+!vector_store/.gitkeep
+!vector_store/README.md
+
+# File PDF thô dung lượng lớn (tùy chọn giữ README)
+data_train/*.pdf
+data_train/*.zip
+
+# Nhật ký chạy & IDE
+*.log
+.vscode/
+.vs/
+.idea/

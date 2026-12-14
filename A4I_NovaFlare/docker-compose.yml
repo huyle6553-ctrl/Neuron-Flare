@@ -1,0 +1,60 @@
+services:
+  novaflare-rag:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ai4industry-novaflare:2026
+    container_name: novaflare-rag-offline
+    # Mạng nội bộ internal=true khóa hoàn toàn kết nối Internet ra ngoài (100% Offline)
+    networks:
+      - offline_net
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./submissions:/app/submissions
+    environment:
+      - OFFLINE_MODE=1
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+      - HF_DATASETS_OFFLINE=1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  novaflare-vllm:
+    profiles: ["vllm"]
+    build:
+      context: .
+      dockerfile: Dockerfile.vllm
+    image: ai4industry-novaflare:vllm
+    container_name: novaflare-vllm-offline
+    shm_size: "8gb"
+    networks:
+      - offline_net
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./submissions:/app/submissions
+    environment:
+      - OFFLINE_MODE=1
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+      - HF_DATASETS_OFFLINE=1
+      - VLLM_NO_USAGE_STATS=1
+      - DO_NOT_TRACK=1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+networks:
+  offline_net:
+    driver: bridge
+    internal: true

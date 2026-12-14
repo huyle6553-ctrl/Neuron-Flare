@@ -1,0 +1,1909 @@
+"""
+Module src/llm_engine.py
+------------------------
+Bộ suy luận đa nền tảng (AutoHardwareRuntime — Giai đoạn A):
+  1. Backend `vllm` (Tự động bật trên Linux Docker + A30 24GB / L40 / L40S 48GB):
+       - Chạy trọng số gốc BF16 (không suy giảm lượng tử hóa), `enable_prefix_caching=True`,
+         CUDA Graph (`enforce_eager=False`), tính `gpu_memory_utilization` động chống OOM.
+       - Hỗ trợ `answer_mcq_batch()` xử lý song song 16–32 câu + đảo vòng 4 phương án song song.
+  2. Backend `llama_cpp` (Tự động bật trên Windows RTX 5060/4050 hoặc Linux GGUF):
+       - Dùng `logits_all=False` + đọc trực tiếp vector logits của token cuối cùng
+         (`llama_get_logits_ith(ctx, -1)`), tăng tốc bước chấm 1-token gấp 8–10x (~150ms)
+         và tiết kiệm ~1.5 GB RAM/VRAM!
+       - Hỗ trợ Dual-LLM Cross-Check (Qwen3-4B + Qwen2.5-1.5B Verifier, tổng 6.720B < 7.0B).
+
+Hỗ trợ 3 chế độ suy luận:
+  - `adaptive` (Khuyến nghị thi đấu): Chấm nhanh 1-token logprob; câu tự tin chốt ngay,
+    câu phân vân (`margin < 3.5`) tự động chạy CoT + kiểm chứng chéo / đảo vòng phương án.
+  - `accurate` : Chạy đầy đủ Short-CoT JSON tiếng Việt + tự động kiểm chứng chéo câu phân vân.
+  - `fast`     : Siêu tốc 1-token trực tiếp từ ngữ cảnh.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+if __package__ is None or __package__ == "":
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np
+import torch  # noqa: F401
+
+
+def _bootstrap_windows_cuda_for_llama() -> None:
+    if os.name != "nt":
+        return
+    try:
+        torch_lib = Path(torch.__file__).resolve().parent / "lib"
+        if torch_lib.exists():
+            if hasattr(os, "add_dll_directory"):
+                os.add_dll_directory(str(torch_lib))
+            os.environ["PATH"] = str(torch_lib) + os.pathsep + os.environ.get("PATH", "")
+    except Exception:
+        pass
+
+
+_bootstrap_windows_cuda_for_llama()
+
+from src import is_offline_mode, load_config, resolve_path, setup_logger  # noqa: E402
+from src.rag_innovations import (  # noqa: E402
+    classify_question_type,
+    compute_formula_verification_hint,
+    detect_question_mode,
+    get_router_hint,
+    safe_eval_math_expression,
+)
+from src.runtime import (  # noqa: E402
+    LETTERS,
+    compute_safe_vllm_utilization,
+    detect_hardware_profile,
+    normalize_mcq_options,
+)
+
+logger = setup_logger("LLMEngine")
+
+MCQ_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "reasoning": {
+            "type": "string",
+            "description": "Giải thích kỹ thuật ngắn gọn bằng tiếng Việt (dưới 50 từ) dựa trên ngữ cảnh.",
+            "minLength": 3,
+            "maxLength": 420,
+        },
+        "answer": {
+            "type": "string",
+            "enum": ["A", "B", "C", "D"],
+        },
+    },
+    "required": ["reasoning", "answer"],
+    "additionalProperties": False,
+}
+
+MCQ_GBNF_GRAMMAR = r"""
+root        ::= "{" ws "\"reasoning\"" ws ":" ws string "," ws "\"answer\"" ws ":" ws answer ws "}" ws
+answer      ::= "\"A\"" | "\"B\"" | "\"C\"" | "\"D\""
+string      ::= "\"" char{3,420} "\""
+char        ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+ws          ::= [ \t\n\r]*
+"""
+
+FAST_SINGLE_LETTER_GBNF = r"""
+root ::= "A" | "B" | "C" | "D"
+"""
+
+BINARY_COT_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "reasoning": {
+            "type": "string",
+            "description": "Kiểm tra ngắn từng thành phần trong phương án theo tài liệu (dưới 45 từ).",
+            "minLength": 3,
+            "maxLength": 360,
+        },
+        "verdict": {
+            "type": "string",
+            "enum": ["Y", "N"],
+        },
+    },
+    "required": ["reasoning", "verdict"],
+    "additionalProperties": False,
+}
+
+BINARY_COT_GBNF = r"""
+root        ::= "{" ws "\"reasoning\"" ws ":" ws string "," ws "\"verdict\"" ws ":" ws verdict ws "}" ws
+verdict     ::= "\"Y\"" | "\"N\""
+string      ::= "\"" char{3,360} "\""
+char        ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+ws          ::= [ \t\n\r]*
+"""
+
+TF_COT_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "reasoning": {
+            "type": "string",
+            "description": "Giải thích ngắn gọn bằng tiếng Việt (dưới 50 từ) vì sao nhận định Đúng hoặc Sai.",
+            "minLength": 3,
+            "maxLength": 400,
+        },
+        "answer": {
+            "type": "string",
+            "enum": ["A", "B"],
+        },
+    },
+    "required": ["reasoning", "answer"],
+    "additionalProperties": False,
+}
+
+TF_COT_GBNF = r"""
+root        ::= "{" ws "\"reasoning\"" ws ":" ws string "," ws "\"answer\"" ws ":" ws answer ws "}" ws
+answer      ::= "\"A\"" | "\"B\""
+string      ::= "\"" char{3,400} "\""
+char        ::= [^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+ws          ::= [ \t\n\r]*
+"""
+
+SYSTEM_PROMPT_BINARY_CHECK = (
+    "Bạn là chuyên gia kỹ thuật mạng máy tính và truyền thông công nghiệp. "
+    "Nhiệm vụ: đọc kỹ các đoạn ngữ cảnh tài liệu, câu hỏi và MỘT phương án cần kiểm tra, "
+    "sau đó quyết định phương án đó có ĐÚNG (thỏa mãn câu hỏi theo tài liệu) hay KHÔNG.\n"
+    "QUY TẮC BẮT BUỘC:\n"
+    "1. Nếu phương án liệt kê nhiều thành phần/giao thức (ví dụ 'A, B, C' hoặc 'X, Y và Z'), "
+    "phương án CHỈ ĐÚNG (Y) khi TẤT CẢ các thành phần trong đó đều thỏa mãn câu hỏi theo tài liệu. "
+    "Nếu có dù chỉ 1 thành phần sai hoặc thuộc lớp/nhóm khác -> PHẢI trả lời N.\n"
+    "2. Chỉ trả về DUY NHẤT 1 chữ cái in hoa: Y hoặc N."
+)
+
+SYSTEM_PROMPT_BINARY_COT = (
+    "Bạn là chuyên gia kỹ thuật mạng máy tính và truyền thông công nghiệp. "
+    "Hãy kiểm tra TỪNG thành phần trong phương án được nêu so với ngữ cảnh tài liệu. "
+    "Chỉ chọn \"Y\" nếu TẤT CẢ các thành phần đều thỏa mãn câu hỏi; nếu có bất kỳ thành phần nào sai hoặc thuộc nhóm/lớp khác thì chọn \"N\".\n"
+    'Trả về DUY NHẤT JSON: {"reasoning": "giải thích tiếng Việt dưới 45 từ", "verdict": "Y" hoặc "N"}.'
+)
+
+SYSTEM_PROMPT_TRUE_FALSE = (
+    "Bạn là chuyên gia kỹ thuật mạng và truyền thông công nghiệp. "
+    "Đọc kỹ ngữ cảnh tài liệu và xác định nhận định trong câu hỏi là ĐÚNG hay SAI theo đúng phương án A/B được cho. "
+    "Cảnh giác bẫy câu chữ (ví dụ 'là dạng thông tin chủ yếu', 'chỉ dùng', 'luôn luôn', đảo ngược khái niệm). "
+    "CHỈ trả về duy nhất 1 chữ cái in hoa: A hoặc B."
+)
+
+SYSTEM_PROMPT_TRUE_FALSE_COT = (
+    "Bạn là chuyên gia kỹ thuật mạng máy tính và truyền thông công nghiệp. "
+    "Đối chiếu cẩn thận từng chi tiết của nhận định với ngữ cảnh tài liệu để xác định đáp án A hay B là chính xác. "
+    'Trả về DUY NHẤT JSON: {"reasoning": "giải thích tiếng Việt dưới 50 từ", "answer": "A" hoặc "B"}.'
+)
+
+SYSTEM_PROMPT_ACCURATE = (
+    "Bạn là chuyên gia kỹ thuật mạng máy tính, hệ thống máy tính và tự động hóa công nghiệp. "
+    "Nhiệm vụ của bạn là đọc kỹ các đoạn ngữ cảnh tài liệu và chọn đáp án đúng nhất (A, B, C hoặc D).\n"
+    "QUY TẮC BẮT BUỘC:\n"
+    "1. Đối chiếu cẩn thận từng thông số kỹ thuật, mã lỗi, giao thức, địa chỉ IP/VLAN hoặc công thức trong ngữ cảnh "
+    "với cả 4 phương án A, B, C, D để loại trừ phương án nhiễu.\n"
+    "2. Trả về DUY NHẤT một đối tượng JSON hợp lệ có đúng 2 trường theo thứ tự:\n"
+    '   - "reasoning": giải thích ngắn gọn BẰNG TIẾNG VIỆT (dưới 50 từ, không dùng tiếng Anh) nêu rõ căn cứ.\n'
+    '   - "answer": chỉ gồm đúng 1 ký tự in hoa "A", "B", "C" hoặc "D".'
+)
+
+SYSTEM_PROMPT_FAST = (
+    "Bạn là chuyên gia kỹ thuật mạng và tự động hóa công nghiệp. "
+    "Dựa trên ngữ cảnh được cung cấp, hãy chọn đáp án đúng nhất "
+    "và CHỈ trả về duy nhất 1 chữ cái in hoa: A, B, C hoặc D."
+)
+
+SYSTEM_PROMPT_ENTERPRISE = (
+    "Bạn là Trợ lý Kỹ thuật Công nghiệp On-Premise (A4I NovaFlare) hỗ trợ kỹ sư vận hành nhà máy, "
+    "mạng truyền thông công nghiệp, PLC/SCADA và bảo trì thiết bị. "
+    "QUY TẮC BẮT BUỘC:\n"
+    "1. CHỈ trả lời dựa trên các đoạn ngữ cảnh tài liệu nội bộ được cung cấp, hoàn toàn bằng tiếng Việt rõ ràng, mạch lạc.\n"
+    "2. Trích dẫn trực tiếp số liệu, thông số kỹ thuật, bảng biểu và ghi rõ nguồn/số trang (nếu có).\n"
+    "3. Nếu tài liệu không có thông tin phù hợp, hãy nói thẳng là chưa tìm thấy trong kho tri thức nội bộ — TUYỆT ĐỐI KHÔNG tự bịa đặt."
+)
+
+# 4 phép hoán vị vòng (mỗi phần tử là mapping new_letter -> orig_letter) để khử position bias
+CYCLIC_PERMUTATIONS: List[Dict[str, str]] = [
+    {"A": "A", "B": "B", "C": "C", "D": "D"},
+    {"A": "B", "B": "C", "C": "D", "D": "A"},
+    {"A": "C", "B": "D", "C": "A", "D": "B"},
+    {"A": "D", "B": "A", "C": "B", "D": "C"},
+]
+
+
+def _trim_to_max_words(text: str, max_words: int = 55) -> str:
+    words = text.strip().split()
+    if len(words) <= max_words:
+        return " ".join(words)
+    trimmed = " ".join(words[: max_words - 1]).rstrip(",;:")
+    if not trimmed.endswith("."):
+        trimmed += "..."
+    return trimmed
+
+
+def _softmax_dict(scores: Dict[str, float], keys: Tuple[str, ...] = LETTERS) -> Dict[str, float]:
+    if not scores:
+        uniform = 1.0 / max(len(keys), 1)
+        return {k: uniform for k in keys}
+    vals = [scores[k] for k in keys if k in scores]
+    max_s = max(vals) if vals else 0.0
+    exps = {k: math.exp(scores.get(k, max_s - 20.0) - max_s) for k in keys}
+    total = sum(exps.values()) or 1.0
+    return {k: exps[k] / total for k in keys}
+
+
+def _sigmoid(x: float) -> float:
+    if x >= 0.0:
+        z = math.exp(-min(x, 60.0))
+        return 1.0 / (1.0 + z)
+    z = math.exp(max(x, -60.0))
+    return z / (1.0 + z)
+
+
+def _option_scores_from_logits(
+    raw_logits: Dict[str, float],
+    keys: Tuple[str, ...] = LETTERS,
+) -> Dict[str, Dict[str, float]]:
+    probs = _softmax_dict(raw_logits, keys=keys)
+    out: Dict[str, Dict[str, float]] = {}
+    for k in keys:
+        others = [raw_logits[o] for o in keys if o != k and o in raw_logits]
+        best_other = max(others) if others else 0.0
+        margin_k = float(raw_logits.get(k, 0.0) - best_other)
+        out[k] = {"prob": round(float(probs[k]), 4), "margin": round(margin_k, 3)}
+    return out
+
+
+def _import_llama_cpp():
+    import llama_cpp  # noqa: E402
+
+    if os.name == "nt":
+        try:
+            llama_lib = Path(llama_cpp.__file__).resolve().parent / "lib"
+            ggml_dll = llama_lib / "ggml.dll"
+            if ggml_dll.exists() and not llama_cpp.llama_supports_gpu_offload():
+                if hasattr(os, "add_dll_directory"):
+                    os.add_dll_directory(str(llama_lib))
+                ggml = ctypes.CDLL(str(ggml_dll))
+                if hasattr(ggml, "ggml_backend_load_all_from_path"):
+                    ggml.ggml_backend_load_all_from_path.argtypes = [ctypes.c_char_p]
+                    ggml.ggml_backend_load_all_from_path(str(llama_lib).encode("utf-8"))
+                llama_cpp.llama_backend_init()
+        except Exception:
+            pass
+    return llama_cpp
+
+
+class QwenLLMEngine:
+    """
+    Bộ suy luận đa nền tảng (Auto vLLM BF16 trên Linux A30/L40S <-> Fast llama.cpp trên Windows/Linux).
+    """
+
+    def __init__(self, config_path: str | Path = "config.yaml") -> None:
+        self.config = load_config(config_path)
+        self.profile = detect_hardware_profile(self.config)
+        self.llm_cfg = self.config["models"]["llm"]
+        self.verifier_cfg = self.config["models"].get("verifier_llm", {})
+
+        self.temperature: float = float(self.llm_cfg.get("temperature", 0.0))
+        self.top_p: float = float(self.llm_cfg.get("top_p", 1.0))
+        self.max_tokens: int = int(self.llm_cfg.get("max_tokens", 220))
+        self.n_ctx: int = int(self.llm_cfg.get("n_ctx", 3584))
+
+        # Tham số Adaptive Cascade & Cross-Check
+        self.verifier_enabled: bool = bool(self.verifier_cfg.get("enabled", False))
+        self.confidence_margin_threshold: float = float(
+            self.verifier_cfg.get("confidence_margin_threshold", 3.5)
+        )
+        self.primary_weight: float = float(self.verifier_cfg.get("primary_weight", 0.72))
+        self.verifier_weight: float = float(self.verifier_cfg.get("verifier_weight", 0.28))
+        self.enable_option_shuffle: bool = bool(
+            self.verifier_cfg.get("enable_option_shuffle", True)
+        )
+        self.enable_question_router: bool = bool(
+            self.config.get("retrieval", {}).get("enable_question_router", True)
+        )
+        # Ngưỡng cho multi_choice & true_false (Hạng mục 3)
+        self.multi_choice_pos_threshold: float = float(
+            self.verifier_cfg.get("multi_choice_pos_threshold", 1.5)
+        )
+        self.multi_choice_neg_threshold: float = float(
+            self.verifier_cfg.get("multi_choice_neg_threshold", -1.5)
+        )
+        self.multi_choice_primary_weight: float = float(
+            self.verifier_cfg.get("multi_choice_primary_weight", 0.65)
+        )
+        self.multi_choice_verifier_weight: float = float(
+            self.verifier_cfg.get("multi_choice_verifier_weight", 0.35)
+        )
+        self.true_false_swap_margin: float = float(
+            self.verifier_cfg.get("true_false_swap_margin", 3.0)
+        )
+
+        # Trạng thái backend
+        self.backend: str = self.profile.recommended_backend  # "vllm" | "llama_cpp"
+        self.vllm_engine: Any = None
+        self.vllm_tokenizer: Any = None
+        self.llm: Any = None
+        self.verifier_llm: Any = None
+        self.active_gpu_layers: int = 0
+        self.verifier_gpu_layers: int = 0
+        self._llama_cpp_mod: Any = None
+        self._letter_token_cache: Dict[int, Dict[str, int]] = {}
+        self._yn_token_cache: Dict[int, Dict[str, int]] = {}
+        self.grammar_json: Any = None
+        self.grammar_fast: Any = None
+        self.grammar_binary_cot: Any = None
+        self.grammar_tf_cot: Any = None
+
+        logger.info(
+            "Hardware Profile: OS=%s | GPU=%s (cc=%s, %.1f GB, tier=%s) -> Backend=%s",
+            self.profile.os_name,
+            self.profile.gpu_name,
+            self.profile.compute_capability,
+            self.profile.total_vram_gb,
+            self.profile.tier,
+            self.backend,
+        )
+
+        if self.backend == "vllm":
+            self._init_vllm_backend()
+        else:
+            self._init_llama_cpp_backend()
+
+    # ==========================================================================
+    # 1. KHỞI TẠO BACKEND vLLM (LINUX DOCKER — A30 24GB / L40 & L40S 48GB)
+    # ==========================================================================
+
+    def _init_vllm_backend(self) -> None:
+        from vllm import LLM  # type: ignore
+
+        vllm_cfg = self.llm_cfg.get("vllm", {})
+        hf_local = self.llm_cfg.get("hf_local_dir")
+        if hf_local and resolve_path(hf_local).exists() and any(resolve_path(hf_local).iterdir()):
+            model_source = str(resolve_path(hf_local))
+        else:
+            model_source = str(self.llm_cfg.get("hf_model_name", "Qwen/Qwen3-4B-Instruct-2507"))
+            if is_offline_mode(self.config):
+                raise FileNotFoundError(
+                    f"Chế độ Offline vLLM yêu cầu thư mục trọng số HF cục bộ tại '{hf_local}'."
+                )
+
+        max_model_len = int(vllm_cfg.get("max_model_len", 8192))
+        self.n_ctx = max_model_len
+        configured_cap = float(
+            vllm_cfg.get(
+                "gpu_memory_utilization",
+                0.75 if self.profile.tier == "datacenter_48g" else 0.72,
+            )
+        )
+        safe_util = compute_safe_vllm_utilization(self.profile, configured_cap=configured_cap)
+        dtype_str = "bfloat16" if self.profile.supports_bf16 else "float16"
+
+        logger.info(
+            "Đang khởi tạo vLLM Engine '%s' (dtype=%s, util=%.3f, max_model_len=%d, prefix_caching=True)...",
+            model_source,
+            dtype_str,
+            safe_util,
+            max_model_len,
+        )
+        self.vllm_engine = LLM(
+            model=model_source,
+            dtype=dtype_str,
+            gpu_memory_utilization=safe_util,
+            max_model_len=max_model_len,
+            enable_prefix_caching=bool(vllm_cfg.get("enable_prefix_caching", True)),
+            enforce_eager=bool(vllm_cfg.get("enforce_eager", False)),
+            trust_remote_code=True,
+        )
+        self.vllm_tokenizer = self.vllm_engine.get_tokenizer()
+        self.active_gpu_layers = -1
+        # Khi chạy 1 vLLM engine tập trung (A30/L40S), thay thế Verifier rời bằng
+        # 4-way Parallel Cyclic Permutation trên chính vLLM BF16 để tối đa hóa KV Cache & chống OOM!
+        self.verifier_llm = None
+
+    # ==========================================================================
+    # 2. KHỞI TẠO BACKEND LLAMA.CPP (WINDOWS RTX 5060/4050 & LINUX GGUF)
+    # ==========================================================================
+
+    def _init_llama_cpp_backend(self) -> None:
+        self._llama_cpp_mod = _import_llama_cpp()
+        self.grammar_json = self._compile_json_grammar()
+        self.grammar_fast = self._compile_fast_grammar()
+        self.grammar_binary_cot = self._compile_gbnf_safe(BINARY_COT_GBNF)
+        self.grammar_tf_cot = self._compile_gbnf_safe(TF_COT_GBNF)
+
+        self.model_file = self._ensure_model_file(
+            self.llm_cfg,
+            default_path="models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            default_repo="unsloth/Qwen3-4B-Instruct-2507-GGUF",
+            default_file="Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        )
+        self.llm, self.active_gpu_layers = self._load_llama_with_vram_guard(
+            self.model_file, self.llm_cfg, role="Primary LLM"
+        )
+        self._cache_letter_tokens(self.llm)
+        self._cache_yn_tokens(self.llm)
+
+        math_ocr_present = resolve_path("models/math_ocr/mfd-1.5/pix2text-mfd-1.5.onnx").exists()
+        auto_disable_verifier = bool(self.verifier_cfg.get("auto_disable_with_math_ocr", True))
+        if self.verifier_enabled and math_ocr_present and auto_disable_verifier and self.profile.total_vram_gb <= 10.0:
+            logger.info(
+                "Phát hiện Math OCR 2D cục bộ (MFD-1.5+MFR-1.5) trên GPU %.1f GB -> "
+                "tự động chuyển Single-LLM Qwen3-4B (tổng ~5.23B <= 7.0B, Peak VRAM <= 6.5 GB).",
+                self.profile.total_vram_gb,
+            )
+            self.verifier_enabled = False
+            self.verifier_llm = None
+
+        if self.verifier_enabled:
+            self.verifier_model_file = self._ensure_model_file(
+                self.verifier_cfg,
+                default_path="models/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                default_repo="Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+                default_file="qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            )
+            self.verifier_llm, self.verifier_gpu_layers = self._load_llama_with_vram_guard(
+                self.verifier_model_file, self.verifier_cfg, role="Verifier LLM"
+            )
+            self._cache_letter_tokens(self.verifier_llm)
+            self._cache_yn_tokens(self.verifier_llm)
+
+    def _run_safe_python_math_eval_llama(
+        self, question: str, options: Dict[str, str]
+    ) -> Optional[str]:
+        """
+        Cho Qwen3-4B sinh 1 biểu thức Python số học ngắn cho câu CALCULATION_FORMULA,
+        sau đó tính chính xác trong sandbox AST (`safe_eval_math_expression`, +0.000B).
+        """
+        try:
+            resp = self.llm.create_chat_completion(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Chỉ trả về DUY NHẤT 1 dòng biểu thức Python toán học để tính giá trị số cần tìm "
+                            "(dùng số thực, +, -, *, /, **, ^, math.log10, math.sqrt). Không giải thích."
+                        ),
+                    },
+                    {"role": "user", "content": question.strip()},
+                ],
+                temperature=0.0,
+                max_tokens=48,
+            )
+            expr = (resp["choices"][0]["message"]["content"] or "").strip().splitlines()[0].strip("` ")
+            val = safe_eval_math_expression(expr)
+            if val is not None:
+                return (
+                    f"[KẾT QUẢ TÍNH TOÁN SANDBOX PYTHON]: Biểu thức `{expr}` = {val:.6g} "
+                    f"(khoa học: {val:.4e}). Đối chiếu trực tiếp với A/B/C/D."
+                )
+        except Exception:
+            pass
+        return None
+
+    def _compile_gbnf_safe(self, gbnf_str: str) -> Optional[Any]:
+        try:
+            return self._llama_cpp_mod.LlamaGrammar.from_string(gbnf_str)
+        except Exception:
+            return None
+
+    def _cache_letter_tokens(self, model: Any) -> Dict[str, int]:
+        mapping: Dict[str, int] = {}
+        for ch in LETTERS:
+            tids = model.tokenize(ch.encode("utf-8"), add_bos=False)
+            mapping[ch] = int(tids[0])
+        self._letter_token_cache[id(model)] = mapping
+        return mapping
+
+    def _cache_yn_tokens(self, model: Any) -> Dict[str, int]:
+        mapping: Dict[str, int] = {}
+        for ch in ("Y", "N"):
+            tids = model.tokenize(ch.encode("utf-8"), add_bos=False)
+            mapping[ch] = int(tids[0])
+        self._yn_token_cache[id(model)] = mapping
+        return mapping
+
+    def _ensure_model_file(
+        self,
+        cfg: Dict[str, Any],
+        default_path: str,
+        default_repo: str,
+        default_file: str,
+    ) -> Path:
+        model_path = resolve_path(cfg.get("model_path", default_path))
+        if model_path.exists() and model_path.stat().st_size > 0:
+            return model_path
+
+        offline = is_offline_mode(self.config)
+        repo_id = cfg.get("repo_id", default_repo)
+        filename = cfg.get("filename", default_file)
+
+        if offline:
+            raise FileNotFoundError(
+                f"Không tìm thấy file mô hình GGUF tại '{model_path}' trong chế độ Offline.\n"
+                f"Hãy chạy `python scripts/download_models.py` trước khi ngắt mạng."
+            )
+
+        logger.info("Đang tải tự động '%s/%s' về '%s'...", repo_id, filename, model_path)
+        try:
+            from huggingface_hub import hf_hub_download
+
+            model_path.parent.mkdir(parents=True, exist_ok=True)
+            downloaded_path = hf_hub_download(
+                repo_id=repo_id,
+                filename=filename,
+                local_dir=str(model_path.parent),
+            )
+            resolved_download = Path(downloaded_path).resolve()
+            if resolved_download != model_path and not model_path.exists():
+                resolved_download.rename(model_path)
+            return model_path
+        except Exception as exc:
+            raise RuntimeError(
+                f"Không thể tải mô hình GGUF '{repo_id}/{filename}'. Chi tiết lỗi: {exc}"
+            ) from exc
+
+    def _compile_json_grammar(self) -> Optional[Any]:
+        LlamaGrammar = self._llama_cpp_mod.LlamaGrammar
+        try:
+            return LlamaGrammar.from_string(MCQ_GBNF_GRAMMAR)
+        except Exception:
+            try:
+                return LlamaGrammar.from_json_schema(json.dumps(MCQ_JSON_SCHEMA, ensure_ascii=False))
+            except Exception as err:
+                logger.warning("Không thể biên dịch LlamaGrammar JSON: %s", err)
+                return None
+
+    def _compile_fast_grammar(self) -> Optional[Any]:
+        LlamaGrammar = self._llama_cpp_mod.LlamaGrammar
+        try:
+            return LlamaGrammar.from_string(FAST_SINGLE_LETTER_GBNF)
+        except Exception:
+            return None
+
+    def _load_llama_with_vram_guard(
+        self, model_path: Path, cfg: Dict[str, Any], role: str = "LLM"
+    ) -> Tuple[Any, int]:
+        Llama = self._llama_cpp_mod.Llama
+        device = str(cfg.get("device", "cuda")).lower()
+        configured_layers = 0 if device == "cpu" else int(cfg.get("n_gpu_layers", -1))
+        n_ctx = int(cfg.get("n_ctx", 3072))
+        n_batch = int(cfg.get("n_batch", 512))
+        n_threads = int(cfg.get("n_threads", 6))
+        flash_attn = bool(cfg.get("flash_attn", True))
+
+        # Trên GPU Datacenter (A30/L40S), tự tăng n_batch lên 1024 để prefill cực nhanh
+        if self.profile.tier in {"datacenter_24g", "datacenter_48g"}:
+            n_batch = max(n_batch, 1024)
+
+        fallback_candidates: List[int] = []
+        for candidate in (configured_layers, 28, 20, 12, 0):
+            if candidate not in fallback_candidates and (
+                configured_layers == -1 or candidate <= configured_layers
+            ):
+                fallback_candidates.append(candidate)
+
+        last_error: Optional[Exception] = None
+        for layers in fallback_candidates:
+            logger.info(
+                "Đang nạp %s '%s' (n_gpu_layers=%d, n_ctx=%d, n_batch=%d, logits_all=False, flash_attn=%s)...",
+                role,
+                model_path.name,
+                layers,
+                n_ctx,
+                n_batch,
+                flash_attn,
+            )
+            try:
+                # QUAN TRỌNG: logits_all=False giúp prefill nhanh gấp 8-10x và tiết kiệm ~1.5GB RAM/VRAM!
+                instance = Llama(
+                    model_path=str(model_path),
+                    n_gpu_layers=layers,
+                    n_ctx=n_ctx,
+                    n_batch=n_batch,
+                    n_threads=n_threads,
+                    flash_attn=flash_attn,
+                    logits_all=False,
+                    verbose=False,
+                )
+                return instance, layers
+            except TypeError:
+                try:
+                    instance = Llama(
+                        model_path=str(model_path),
+                        n_gpu_layers=layers,
+                        n_ctx=n_ctx,
+                        n_batch=n_batch,
+                        n_threads=n_threads,
+                        logits_all=False,
+                        verbose=False,
+                    )
+                    return instance, layers
+                except Exception as inner_err:
+                    last_error = inner_err
+            except Exception as err:
+                last_error = err
+                logger.warning(
+                    "Lỗi khởi tạo %s ở n_gpu_layers=%d (%s) -> thử hạ số lớp GPU...",
+                    role,
+                    layers,
+                    err,
+                )
+
+        raise RuntimeError(
+            f"Không thể khởi tạo mô hình GGUF '{model_path}'. Lỗi cuối: {last_error}"
+        )
+
+    # ==========================================================================
+    # 3. XÂY DỰNG PROMPT & CHUẨN HÓA ĐẦU RA
+    # ==========================================================================
+
+    def _format_joined_context(
+        self,
+        contexts: List[Union[str, Dict[str, Any]]],
+        reserve_tokens: Optional[int] = None,
+    ) -> str:
+        reserve = reserve_tokens if reserve_tokens is not None else (self.max_tokens + 650)
+        max_context_chars = max((self.n_ctx - reserve) * 2, 1600)
+        context_blocks: List[str] = []
+        used_chars = 0
+
+        for idx, ctx in enumerate(contexts, start=1):
+            ctx_text = (ctx["text"] if isinstance(ctx, dict) else str(ctx)).strip()
+            block = f"--- ĐOẠN NGỮ CẢNH {idx} ---\n{ctx_text}"
+            if used_chars + len(block) > max_context_chars:
+                remain = max_context_chars - used_chars
+                if remain > 200:
+                    context_blocks.append(block[:remain].rstrip() + "...")
+                break
+            context_blocks.append(block)
+            used_chars += len(block) + 2
+
+        return "\n\n".join(context_blocks) if context_blocks else "(Không có ngữ cảnh bổ sung)"
+
+    def _build_user_prompt(
+        self,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+        fast_mode: bool = False,
+    ) -> str:
+        joined_context = self._format_joined_context(contexts)
+
+        valid_keys = [k for k in LETTERS if options.get(k)]
+        option_lines = [f"{letter}. {options.get(letter, '').strip()}" for letter in valid_keys]
+        joined_options = "\n".join(option_lines)
+
+        router_block = ""
+        if self.enable_question_router:
+            q_type, _ = classify_question_type(question, options)
+            router_block = f"{get_router_hint(q_type)}\n\n"
+        calc_block = compute_formula_verification_hint(question, options)
+
+        if len(valid_keys) == 2:
+            instruction = (
+                "Trả lời duy nhất 1 chữ cái A hoặc B:"
+                if fast_mode
+                else 'Hãy phân tích ngắn gọn bằng tiếng Việt dưới 50 từ và trả về JSON {"reasoning": "...", "answer": "A/B"}:'
+            )
+        else:
+            instruction = (
+                "Trả lời duy nhất 1 chữ cái A, B, C hoặc D:"
+                if fast_mode
+                else 'Hãy phân tích ngắn gọn bằng tiếng Việt dưới 50 từ và trả về JSON {"reasoning": "...", "answer": "A/B/C/D"}:'
+            )
+
+        return (
+            f"NGỮ CẢNH TÀI LIỆU KỸ THUẬT:\n{joined_context}\n\n"
+            f"{router_block}"
+            f"{calc_block}"
+            f"CÂU HỎI TRẮC NGHIỆM:\n{question.strip()}\n\n"
+            f"CÁC PHƯƠNG ÁN LỰA CHỌN:\n{joined_options}\n\n"
+            f"{instruction}"
+        )
+
+    @staticmethod
+    def _build_binary_option_user_prompt(
+        joined_context: str,
+        question: str,
+        letter: str,
+        option_text: str,
+        cot_mode: bool = False,
+    ) -> str:
+        """
+        Giữ CỐ ĐỊNH hoàn toàn phần đầu (`NGỮ CẢNH` + `CÂU HỎI`) giữa các phương án A/B/C/D
+        để vLLM Prefix Caching và KV Cache tái sử dụng 100%, chỉ đổi phần đuôi kiểm tra 1 phương án.
+        """
+        tail = (
+            f'Kiểm tra từng thành phần trong phương án {letter} và trả về JSON {{"reasoning": "...", "verdict": "Y" hoặc "N"}}:'
+            if cot_mode
+            else f"Phương án {letter} trên có ĐÚNG (tất cả thành phần đều thỏa mãn câu hỏi theo tài liệu) không? Chỉ trả lời Y hoặc N:"
+        )
+        return (
+            f"NGỮ CẢNH TÀI LIỆU KỸ THUẬT:\n{joined_context}\n\n"
+            f"CÂU HỎI (CHỌN NHIỀU ĐÁP ÁN):\n{question.strip()}\n\n"
+            f"PHƯƠNG ÁN CẦN KIỂM TRA ({letter}):\n{option_text.strip()}\n\n"
+            f"{tail}"
+        )
+
+    @staticmethod
+    def _format_chatml_prompt(system_prompt: str, user_prompt: str) -> str:
+        return (
+            f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
+            f"<|im_start|>user\n{user_prompt}<|im_end|>\n"
+            f"<|im_start|>assistant\n"
+        )
+
+    @staticmethod
+    def _parse_and_validate_response(raw_content: str) -> Dict[str, str]:
+        cleaned = raw_content.strip()
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                reasoning = _trim_to_max_words(str(parsed.get("reasoning", "")), max_words=55)
+                answer = str(parsed.get("answer", "")).strip().upper()
+                if answer in LETTERS:
+                    return {"reasoning": reasoning, "answer": answer}
+        except json.JSONDecodeError:
+            pass
+
+        ans_match = re.search(r'"answer"\s*:\s*"([ABCDabcd])"', cleaned)
+        reason_match = re.search(r'"reasoning"\s*:\s*"([^"]*)', cleaned)
+
+        fallback_answer = ans_match.group(1).upper() if ans_match else "A"
+        if not ans_match:
+            standalone = re.findall(r"\b([ABCD])\b", cleaned)
+            if standalone:
+                fallback_answer = standalone[-1]
+
+        fallback_reasoning = (
+            reason_match.group(1) if reason_match else re.sub(r"\s+", " ", cleaned)
+        )
+        return {
+            "reasoning": _trim_to_max_words(fallback_reasoning, max_words=55),
+            "answer": fallback_answer,
+        }
+
+    # ==========================================================================
+    # 4. SUY LUẬN SIÊU TỐC TRÊN LLAMA.CPP (ĐỌC TRỰC TIẾP LAST-TOKEN LOGITS)
+    # ==========================================================================
+
+    def _eval_last_token_logits_llama(
+        self,
+        model: Any,
+        chatml: str,
+        token_map: Dict[str, int],
+    ) -> Dict[str, float]:
+        """Prefill 1 lượt (logits_all=False) và đọc trực tiếp vector logits cho tập token mục tiêu."""
+        tokens = model.tokenize(chatml.encode("utf-8"), add_bos=False, special=True)
+        max_allowed = max(int(model.n_ctx()) - 8, 256)
+        if len(tokens) > max_allowed:
+            head = tokens[:128]
+            tail = tokens[-(max_allowed - 128) :]
+            tokens = head + tail
+
+        model.reset()
+        model.eval(tokens)
+
+        n_vocab = int(model.n_vocab())
+        try:
+            logits_ptr = self._llama_cpp_mod.llama_get_logits_ith(model._ctx.ctx, -1)
+            logits_arr = np.ctypeslib.as_array(logits_ptr, shape=(n_vocab,))
+            return {k: float(logits_arr[tid]) for k, tid in token_map.items()}
+        except Exception:
+            last_scores = (
+                model.eval_logits[-1]
+                if hasattr(model, "eval_logits") and model.eval_logits
+                else None
+            )
+            if last_scores is not None:
+                return {k: float(last_scores[tid]) for k, tid in token_map.items()}
+            return {k: 0.0 for k in token_map}
+
+    def _score_single_token_logprobs_llama(
+        self,
+        model: Any,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+        system_prompt: str = SYSTEM_PROMPT_FAST,
+        valid_letters: Tuple[str, ...] = LETTERS,
+    ) -> Tuple[str, Dict[str, float], float]:
+        """
+        Prefill 1 lượt với `logits_all=False` và đọc trực tiếp vector logits ở token cuối cùng
+        (`llama_get_logits_ith(ctx, -1)`). Nhanh gấp 8-10x (~150ms) và cho xác suất chính xác tuyệt đối.
+        """
+        user_prompt = self._build_user_prompt(
+            question=question, options=options, contexts=contexts, fast_mode=True
+        )
+        chatml = self._format_chatml_prompt(system_prompt, user_prompt)
+        letter_tids = self._letter_token_cache.get(id(model)) or self._cache_letter_tokens(model)
+        sub_tids = {ch: letter_tids[ch] for ch in valid_letters}
+        raw_logits = self._eval_last_token_logits_llama(model, chatml, sub_tids)
+
+        sorted_vals = sorted(raw_logits.values(), reverse=True)
+        margin = float(sorted_vals[0] - sorted_vals[1]) if len(sorted_vals) >= 2 else 10.0
+        probs = _softmax_dict(raw_logits, keys=valid_letters)
+        best_letter = max(valid_letters, key=lambda k: probs[k])
+        return best_letter, probs, round(margin, 3)
+
+    def _score_single_token_with_details_llama(
+        self,
+        model: Any,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+        system_prompt: str = SYSTEM_PROMPT_FAST,
+        valid_letters: Tuple[str, ...] = LETTERS,
+    ) -> Tuple[str, Dict[str, float], float, Dict[str, Dict[str, float]]]:
+        user_prompt = self._build_user_prompt(
+            question=question, options=options, contexts=contexts, fast_mode=True
+        )
+        chatml = self._format_chatml_prompt(system_prompt, user_prompt)
+        letter_tids = self._letter_token_cache.get(id(model)) or self._cache_letter_tokens(model)
+        sub_tids = {ch: letter_tids[ch] for ch in valid_letters}
+        raw_logits = self._eval_last_token_logits_llama(model, chatml, sub_tids)
+        sorted_vals = sorted(raw_logits.values(), reverse=True)
+        margin = float(sorted_vals[0] - sorted_vals[1]) if len(sorted_vals) >= 2 else 10.0
+        probs = _softmax_dict(raw_logits, keys=valid_letters)
+        best_letter = max(valid_letters, key=lambda k: probs[k])
+        opt_scores = _option_scores_from_logits(raw_logits, keys=valid_letters)
+        return best_letter, probs, round(margin, 3), opt_scores
+
+    def _score_binary_yes_no_llama(
+        self,
+        model: Any,
+        joined_context: str,
+        question: str,
+        letter: str,
+        option_text: str,
+    ) -> Tuple[float, float]:
+        """Chấm điểm nhị phân độc lập m_i = logit('Y') - logit('N') và p_i = sigmoid(m_i)."""
+        user_prompt = self._build_binary_option_user_prompt(
+            joined_context=joined_context,
+            question=question,
+            letter=letter,
+            option_text=option_text,
+            cot_mode=False,
+        )
+        chatml = self._format_chatml_prompt(SYSTEM_PROMPT_BINARY_CHECK, user_prompt)
+        yn_tids = self._yn_token_cache.get(id(model)) or self._cache_yn_tokens(model)
+        raw_logits = self._eval_last_token_logits_llama(model, chatml, yn_tids)
+        margin = float(raw_logits["Y"] - raw_logits["N"])
+        prob = _sigmoid(margin)
+        return round(margin, 3), round(prob, 4)
+
+    def _run_binary_cot(
+        self,
+        joined_context: str,
+        question: str,
+        letter: str,
+        option_text: str,
+    ) -> Dict[str, str]:
+        """Kiểm chứng sâu CoT ngắn cho 1 phương án vùng tranh chấp (-1.5 < m_i < +1.5)."""
+        user_prompt = self._build_binary_option_user_prompt(
+            joined_context=joined_context,
+            question=question,
+            letter=letter,
+            option_text=option_text,
+            cot_mode=True,
+        )
+        if self.backend == "vllm":
+            prompt_str = self._vllm_format_messages(SYSTEM_PROMPT_BINARY_COT, user_prompt)
+            sp = self._vllm_make_sampling_params(
+                max_tokens=140, json_schema=BINARY_COT_JSON_SCHEMA
+            )
+            out = self.vllm_engine.generate([prompt_str], sp, use_tqdm=False)[0]
+            raw_text = out.outputs[0].text or ""
+        else:
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT_BINARY_COT},
+                {"role": "user", "content": user_prompt},
+            ]
+            call_kwargs: Dict[str, Any] = {
+                "messages": messages,
+                "temperature": 0.0,
+                "top_p": 1.0,
+                "max_tokens": 140,
+            }
+            if self.grammar_binary_cot is not None:
+                call_kwargs["grammar"] = self.grammar_binary_cot
+            else:
+                call_kwargs["response_format"] = {
+                    "type": "json_object",
+                    "schema": BINARY_COT_JSON_SCHEMA,
+                }
+            resp = self.llm.create_chat_completion(**call_kwargs)
+            raw_text = resp["choices"][0]["message"]["content"] or ""
+
+        cleaned = raw_text.strip()
+        try:
+            parsed = json.loads(cleaned)
+            v = str(parsed.get("verdict", "N")).strip().upper()[:1]
+            if v in ("Y", "N"):
+                return {
+                    "verdict": v,
+                    "reasoning": _trim_to_max_words(str(parsed.get("reasoning", "")), max_words=35),
+                }
+        except Exception:
+            pass
+        m = re.search(r'"verdict"\s*:\s*"([YNyn])"', cleaned)
+        verdict = m.group(1).upper() if m else ("Y" if re.search(r"\bY\b", cleaned) else "N")
+        return {
+            "verdict": verdict,
+            "reasoning": _trim_to_max_words(re.sub(r"\s+", " ", cleaned), max_words=35),
+        }
+
+    def _run_tf_cot(
+        self,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+    ) -> Dict[str, str]:
+        user_prompt = self._build_user_prompt(
+            question=question, options=options, contexts=contexts, fast_mode=False
+        )
+        if self.backend == "vllm":
+            prompt_str = self._vllm_format_messages(SYSTEM_PROMPT_TRUE_FALSE_COT, user_prompt)
+            sp = self._vllm_make_sampling_params(max_tokens=160, json_schema=TF_COT_JSON_SCHEMA)
+            out = self.vllm_engine.generate([prompt_str], sp, use_tqdm=False)[0]
+            raw_text = out.outputs[0].text or ""
+        else:
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT_TRUE_FALSE_COT},
+                {"role": "user", "content": user_prompt},
+            ]
+            call_kwargs: Dict[str, Any] = {
+                "messages": messages,
+                "temperature": 0.0,
+                "top_p": 1.0,
+                "max_tokens": 160,
+            }
+            if self.grammar_tf_cot is not None:
+                call_kwargs["grammar"] = self.grammar_tf_cot
+            else:
+                call_kwargs["response_format"] = {
+                    "type": "json_object",
+                    "schema": TF_COT_JSON_SCHEMA,
+                }
+            resp = self.llm.create_chat_completion(**call_kwargs)
+            raw_text = resp["choices"][0]["message"]["content"] or ""
+
+        parsed = self._parse_and_validate_response(raw_text)
+        if parsed["answer"] not in ("A", "B"):
+            parsed["answer"] = "A"
+        return parsed
+
+    def _score_with_cyclic_shuffle_llama(
+        self,
+        model: Any,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+    ) -> Tuple[str, Dict[str, float]]:
+        orig_ans, orig_probs, _ = self._score_single_token_logprobs_llama(
+            model, question, options, contexts
+        )
+        if not self.enable_option_shuffle:
+            return orig_ans, orig_probs
+
+        perm_to_orig = CYCLIC_PERMUTATIONS[1]
+        shuffled_opts = {new_k: options[orig_k] for new_k, orig_k in perm_to_orig.items()}
+        _, shuf_probs_new, _ = self._score_single_token_logprobs_llama(
+            model, question, shuffled_opts, contexts
+        )
+        shuf_probs_orig = {
+            orig_k: shuf_probs_new[new_k] for new_k, orig_k in perm_to_orig.items()
+        }
+        avg_probs = {k: 0.5 * (orig_probs[k] + shuf_probs_orig[k]) for k in LETTERS}
+        best = max(LETTERS, key=lambda k: avg_probs[k])
+        return best, avg_probs
+
+    def _run_primary_cot_llama(
+        self,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+    ) -> Dict[str, str]:
+        user_prompt = self._build_user_prompt(
+            question=question, options=options, contexts=contexts, fast_mode=False
+        )
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT_ACCURATE},
+            {"role": "user", "content": user_prompt},
+        ]
+        call_kwargs: Dict[str, Any] = {
+            "messages": messages,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "max_tokens": self.max_tokens,
+        }
+        if self.grammar_json is not None:
+            call_kwargs["grammar"] = self.grammar_json
+        else:
+            call_kwargs["response_format"] = {
+                "type": "json_object",
+                "schema": MCQ_JSON_SCHEMA,
+            }
+
+        response = self.llm.create_chat_completion(**call_kwargs)
+        raw_text = response["choices"][0]["message"]["content"] or ""
+        return self._parse_and_validate_response(raw_text)
+
+    # ==========================================================================
+    # 5. SUY LUẬN SONG SONG TRÊN vLLM (LINUX DOCKER — A30 / L40 / L40S)
+    # ==========================================================================
+
+    def _vllm_make_sampling_params(
+        self,
+        max_tokens: int,
+        choice_only: bool = False,
+        choice_list: Optional[List[str]] = None,
+        json_schema: Optional[Dict[str, Any]] = None,
+        logprobs: Optional[int] = None,
+    ) -> Any:
+        from vllm import SamplingParams  # type: ignore
+
+        kwargs: Dict[str, Any] = {
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "max_tokens": max_tokens,
+        }
+        if logprobs is not None:
+            kwargs["logprobs"] = logprobs
+
+        choices = choice_list if choice_list else (list(LETTERS) if choice_only else None)
+
+        # Tương thích đa phiên bản vLLM (StructuredOutputsParams ở bản mới / GuidedDecodingParams ở bản 0.7-0.11)
+        guided_obj = None
+        try:
+            from vllm.sampling_params import StructuredOutputsParams  # type: ignore
+
+            if choices is not None:
+                guided_obj = StructuredOutputsParams(choice=choices)
+            elif json_schema is not None:
+                guided_obj = StructuredOutputsParams(json=json_schema)
+            if guided_obj is not None:
+                kwargs["structured_outputs"] = guided_obj
+        except Exception:
+            try:
+                from vllm.sampling_params import GuidedDecodingParams  # type: ignore
+
+                if choices is not None:
+                    guided_obj = GuidedDecodingParams(choice=choices)
+                elif json_schema is not None:
+                    guided_obj = GuidedDecodingParams(json=json_schema)
+                if guided_obj is not None:
+                    kwargs["guided_decoding"] = guided_obj
+            except Exception:
+                pass
+
+        return SamplingParams(**kwargs)
+
+    def _vllm_format_messages(self, system_prompt: str, user_prompt: str) -> str:
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        try:
+            return self.vllm_tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
+            )
+        except TypeError:
+            try:
+                return self.vllm_tokenizer.apply_chat_template(
+                    messages, tokenize=False, add_generation_prompt=True
+                )
+            except Exception:
+                return self._format_chatml_prompt(system_prompt, user_prompt)
+
+    @staticmethod
+    def _vllm_extract_letter_probs(
+        request_output: Any,
+        valid_letters: Tuple[str, ...] = LETTERS,
+    ) -> Tuple[str, Dict[str, float], float]:
+        out0 = request_output.outputs[0]
+        letter = (out0.text or valid_letters[0]).strip().upper()[:1]
+        if letter not in valid_letters:
+            letter = valid_letters[0]
+
+        lps: Dict[str, float] = {}
+        if out0.logprobs and len(out0.logprobs) > 0:
+            first_step = out0.logprobs[0]
+            if isinstance(first_step, dict):
+                for lp_obj in first_step.values():
+                    tok = str(getattr(lp_obj, "decoded_token", "")).strip().upper()
+                    if tok in valid_letters and tok not in lps:
+                        lps[tok] = float(getattr(lp_obj, "logprob", -20.0))
+
+        if letter not in lps:
+            lps[letter] = 0.0
+        min_lp = min(lps.values())
+        for k in valid_letters:
+            lps.setdefault(k, min_lp - 10.0)
+
+        sorted_vals = sorted(lps.values(), reverse=True)
+        margin = float(sorted_vals[0] - sorted_vals[1]) if len(sorted_vals) >= 2 else 10.0
+        probs = _softmax_dict(lps, keys=valid_letters)
+        best = max(valid_letters, key=lambda k: probs[k])
+        return best, probs, round(margin, 3)
+
+    @staticmethod
+    def _vllm_extract_yes_no_margin(request_output: Any) -> Tuple[float, float]:
+        out0 = request_output.outputs[0]
+        verdict = (out0.text or "N").strip().upper()[:1]
+        lps: Dict[str, float] = {}
+        if out0.logprobs and len(out0.logprobs) > 0:
+            first_step = out0.logprobs[0]
+            if isinstance(first_step, dict):
+                for lp_obj in first_step.values():
+                    tok = str(getattr(lp_obj, "decoded_token", "")).strip().upper()
+                    if tok in ("Y", "N") and tok not in lps:
+                        lps[tok] = float(getattr(lp_obj, "logprob", -20.0))
+        if verdict in ("Y", "N") and verdict not in lps:
+            lps[verdict] = 0.0
+        other = "N" if verdict == "Y" else "Y"
+        lps.setdefault(other, lps.get(verdict, 0.0) - 6.0)
+        margin = float(lps.get("Y", -6.0) - lps.get("N", -6.0))
+        return round(margin, 3), round(_sigmoid(margin), 4)
+
+    def _answer_mcq_batch_vllm(
+        self,
+        items: List[Tuple[str, Dict[str, str], List[Union[str, Dict[str, Any]]]]],
+        mode: str,
+    ) -> List[Dict[str, Any]]:
+        """
+        Xử lý song song cả lô câu hỏi trên vLLM (A30 / L40 / L40S):
+          - Bước 1: Chấm 1-token logprobs song song cho toàn bộ lô.
+          - Bước 2: Chạy Short-CoT JSON song song cho các câu cần suy luận sâu.
+          - Bước 3: Chạy 4-way Cyclic Option Shuffling song song cho các câu phân vân!
+        """
+        norm_mode = mode.strip().lower()
+        n = len(items)
+
+        # Bước 1: 1-token logprob probe song song
+        probe_prompts = [
+            self._vllm_format_messages(
+                SYSTEM_PROMPT_FAST,
+                self._build_user_prompt(q, opts, ctxs, fast_mode=True),
+            )
+            for q, opts, ctxs in items
+        ]
+        probe_sp = self._vllm_make_sampling_params(max_tokens=1, choice_only=True, logprobs=8)
+        probe_outputs = self.vllm_engine.generate(probe_prompts, probe_sp, use_tqdm=False)
+
+        probes = [self._vllm_extract_letter_probs(ro) for ro in probe_outputs]
+
+        if norm_mode == "fast":
+            return [
+                {
+                    "reasoning": "Chế độ suy luận siêu tốc vLLM (1-token trực tiếp từ ngữ cảnh).",
+                    "answer": ans,
+                    "confidence_margin": margin,
+                    "verifier_triggered": False,
+                }
+                for ans, _, margin in probes
+            ]
+
+        # Phân loại dạng câu hỏi (Question-Type Router): riêng câu phủ định/loại trừ nâng ngưỡng an toàn
+        q_types = [
+            classify_question_type(q, opts)[0] if self.enable_question_router else "FACTUAL_SPEC"
+            for q, opts, _ in items
+        ]
+
+        # Xác định các câu cần chạy CoT
+        cot_indices = []
+        for i in range(n):
+            eff_thresh = (
+                self.confidence_margin_threshold + 3.0
+                if q_types[i] == "NEGATIVE_ELIMINATION"
+                else self.confidence_margin_threshold
+            )
+            if norm_mode == "accurate" or probes[i][2] < eff_thresh:
+                cot_indices.append(i)
+
+        cot_results: Dict[int, Dict[str, str]] = {}
+        if cot_indices:
+            cot_prompts = [
+                self._vllm_format_messages(
+                    SYSTEM_PROMPT_ACCURATE,
+                    self._build_user_prompt(
+                        items[i][0], items[i][1], items[i][2], fast_mode=False
+                    ),
+                )
+                for i in cot_indices
+            ]
+            cot_sp = self._vllm_make_sampling_params(
+                max_tokens=self.max_tokens, json_schema=MCQ_JSON_SCHEMA
+            )
+            cot_outputs = self.vllm_engine.generate(cot_prompts, cot_sp, use_tqdm=False)
+            for idx, ro in zip(cot_indices, cot_outputs):
+                cot_results[idx] = self._parse_and_validate_response(ro.outputs[0].text or "")
+
+        # Bước 3: 4-way Cyclic Option Shuffling song song cho các câu phân vân / CoT lệch probe
+        uncertain_indices = [
+            i
+            for i in cot_indices
+            if self.enable_option_shuffle
+            and (
+                probes[i][2] < self.confidence_margin_threshold
+                or cot_results[i]["answer"] != probes[i][0]
+            )
+        ]
+
+        debiased_map: Dict[int, Tuple[str, Dict[str, float]]] = {}
+        if uncertain_indices:
+            shuf_prompts: List[str] = []
+            shuf_meta: List[Tuple[int, Dict[str, str]]] = []
+            # Chỉ cần gửi thêm 3 phép hoán vị còn lại (phép 0 đã có sẵn ở Bước 1!)
+            for idx in uncertain_indices:
+                q, opts, ctxs = items[idx]
+                for perm in CYCLIC_PERMUTATIONS[1:]:
+                    shuf_opts = {nk: opts[ok] for nk, ok in perm.items()}
+                    shuf_prompts.append(
+                        self._vllm_format_messages(
+                            SYSTEM_PROMPT_FAST,
+                            self._build_user_prompt(q, shuf_opts, ctxs, fast_mode=True),
+                        )
+                    )
+                    shuf_meta.append((idx, perm))
+
+            shuf_outputs = self.vllm_engine.generate(shuf_prompts, probe_sp, use_tqdm=False)
+            accum: Dict[int, Dict[str, float]] = {
+                idx: dict(probes[idx][1]) for idx in uncertain_indices
+            }
+            for (idx, perm), ro in zip(shuf_meta, shuf_outputs):
+                _, p_new, _ = self._vllm_extract_letter_probs(ro)
+                for nk, ok in perm.items():
+                    accum[idx][ok] += p_new[nk]
+            for idx in uncertain_indices:
+                avg_p = {k: accum[idx][k] / 4.0 for k in LETTERS}
+                best_deb = max(LETTERS, key=lambda k: avg_p[k])
+                debiased_map[idx] = (best_deb, avg_p)
+
+        final_outputs: List[Dict[str, Any]] = []
+        for i in range(n):
+            probe_ans, probe_probs, margin = probes[i]
+            opt_scores = {
+                k: {
+                    "prob": round(float(probe_probs.get(k, 0.0)), 4),
+                    "margin": round(margin if k == probe_ans else -margin, 3),
+                }
+                for k in LETTERS
+            }
+            if i not in cot_results:
+                final_outputs.append(
+                    {
+                        "reasoning": (
+                            f"vLLM BF16 (Qwen3-4B) đạt độ tin cậy cao (margin={margin:.2f}), "
+                            f"chốt nhanh đáp án {probe_ans}."
+                        ),
+                        "answer": probe_ans,
+                        "predicted_answer": probe_ans,
+                        "question_mode": "single_choice",
+                        "selected_options": [probe_ans],
+                        "option_scores": opt_scores,
+                        "low_confidence_warning": False,
+                        "question_type": q_types[i],
+                        "confidence_margin": margin,
+                        "verifier_triggered": False,
+                    }
+                )
+                continue
+
+            cot_pred = cot_results[i]
+            final_ans = cot_pred["answer"]
+            final_reason = cot_pred["reasoning"]
+            ver_triggered = i in debiased_map
+            ver_ans = None
+
+            if ver_triggered:
+                deb_ans, deb_probs = debiased_map[i]
+                ver_ans = deb_ans
+                opt_scores = {
+                    k: {"prob": round(float(deb_probs.get(k, 0.0)), 4), "margin": opt_scores[k]["margin"]}
+                    for k in LETTERS
+                }
+                # Chỉ ghi đè CoT khi trung bình cả 4 phép hoán vị vòng đồng thuận cực cao (>= 0.65)
+                if deb_ans != final_ans and deb_probs.get(deb_ans, 0.0) >= 0.65:
+                    final_ans = deb_ans
+                    final_reason = _trim_to_max_words(
+                        f"[Kiểm chứng 4-way Permutation chọn {deb_ans}] {final_reason}",
+                        max_words=55,
+                    )
+
+            final_outputs.append(
+                {
+                    "reasoning": final_reason,
+                    "answer": final_ans,
+                    "predicted_answer": final_ans,
+                    "question_mode": "single_choice",
+                    "selected_options": [final_ans],
+                    "option_scores": opt_scores,
+                    "low_confidence_warning": False,
+                    "question_type": q_types[i],
+                    "confidence_margin": margin,
+                    "verifier_triggered": ver_triggered,
+                    "primary_answer": cot_pred["answer"],
+                    "verifier_answer": ver_ans,
+                }
+            )
+        return final_outputs
+
+    # ==========================================================================
+    # 5B. SUY LUẬN CHUYÊN DỤNG: MULTI-SELECT (BINARY Y/N) & TRUE/FALSE (2-WAY)
+    # ==========================================================================
+
+    def _answer_multi_choice(
+        self,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+        q_type: str,
+    ) -> Dict[str, Any]:
+        """
+        Chấm điểm nhị phân độc lập từng phương án (Per-Option Binary Scoring):
+          - Giữ CỐ ĐỊNH hoàn toàn phần đầu (System Prompt + Ngữ cảnh RAG + Câu hỏi) để tận dụng
+            100% Prefix Caching trên vLLM và KV Cache trên llama.cpp.
+          - Tính m_i = logit('Y') - logit('N'), p_i = sigmoid(m_i):
+              * m_i >= +1.5 -> CHỌN; m_i <= -1.5 -> LOẠI.
+              * -1.5 < m_i < +1.5 -> kiểm chứng sâu (hòa trộn 0.65*m_4B + 0.35*m_1.5B trên llama.cpp
+                và/hoặc chạy Binary CoT ngắn soi từng thành phần).
+          - Chống kết quả rỗng: nếu không phương án nào vượt ngưỡng, chọn phương án m_i cao nhất
+            kèm cờ cảnh báo `low_confidence_warning=True`.
+        """
+        valid_letters = tuple(k for k in LETTERS if options.get(k))
+        joined_context = self._format_joined_context(contexts, reserve_tokens=560)
+
+        primary_margins: Dict[str, float] = {}
+        if self.backend == "vllm":
+            prompts = [
+                self._vllm_format_messages(
+                    SYSTEM_PROMPT_BINARY_CHECK,
+                    self._build_binary_option_user_prompt(
+                        joined_context, question, letter, options[letter], cot_mode=False
+                    ),
+                )
+                for letter in valid_letters
+            ]
+            sp = self._vllm_make_sampling_params(
+                max_tokens=1, choice_list=["Y", "N"], logprobs=6
+            )
+            outputs = self.vllm_engine.generate(prompts, sp, use_tqdm=False)
+            for letter, ro in zip(valid_letters, outputs):
+                m_val, _ = self._vllm_extract_yes_no_margin(ro)
+                primary_margins[letter] = m_val
+        else:
+            for letter in valid_letters:
+                m_val, _ = self._score_binary_yes_no_llama(
+                    self.llm, joined_context, question, letter, options[letter]
+                )
+                primary_margins[letter] = m_val
+
+        pos_th = self.multi_choice_pos_threshold
+        neg_th = self.multi_choice_neg_threshold
+        selected_options: List[str] = []
+        option_scores: Dict[str, Dict[str, float]] = {}
+        final_margins: Dict[str, float] = {}
+        cot_notes: List[str] = []
+        verifier_triggered = False
+
+        for letter in valid_letters:
+            m_4b = primary_margins[letter]
+            final_m = m_4b
+            chosen: bool
+
+            if m_4b >= pos_th:
+                chosen = True
+            elif m_4b <= neg_th:
+                chosen = False
+            else:
+                verifier_triggered = True
+                if self.backend != "vllm" and self.verifier_llm is not None:
+                    m_15b, _ = self._score_binary_yes_no_llama(
+                        self.verifier_llm, joined_context, question, letter, options[letter]
+                    )
+                    final_m = round(
+                        self.multi_choice_primary_weight * m_4b
+                        + self.multi_choice_verifier_weight * m_15b,
+                        3,
+                    )
+                    if abs(final_m) < 1.0:
+                        cot = self._run_binary_cot(joined_context, question, letter, options[letter])
+                        chosen = cot["verdict"] == "Y"
+                        # Điều chỉnh nhẹ margin theo kết luận CoT khi đang quá sát 0
+                        if chosen and final_m < 0.0:
+                            final_m = round(abs(final_m) + 0.35, 3)
+                        elif not chosen and final_m > 0.0:
+                            final_m = round(-abs(final_m) - 0.35, 3)
+                        if cot.get("reasoning"):
+                            cot_notes.append(f"{letter} ({cot['verdict']}): {cot['reasoning']}")
+                    else:
+                        chosen = final_m >= 0.0
+                else:
+                    cot = self._run_binary_cot(joined_context, question, letter, options[letter])
+                    chosen = cot["verdict"] == "Y"
+                    if chosen and final_m < 0.0:
+                        final_m = round(abs(final_m) + 0.35, 3)
+                    elif not chosen and final_m > 0.0:
+                        final_m = round(-abs(final_m) - 0.35, 3)
+                    if cot.get("reasoning"):
+                        cot_notes.append(f"{letter} ({cot['verdict']}): {cot['reasoning']}")
+
+            final_margins[letter] = final_m
+            option_scores[letter] = {
+                "prob": round(_sigmoid(final_m), 4),
+                "margin": round(final_m, 3),
+            }
+            if chosen:
+                selected_options.append(letter)
+
+        low_conf_warning = False
+        if not selected_options and valid_letters:
+            best_fallback = max(valid_letters, key=lambda k: final_margins[k])
+            selected_options = [best_fallback]
+            low_conf_warning = True
+
+        predicted_answer = ", ".join(selected_options)
+        min_abs_margin = round(min(abs(v) for v in final_margins.values()), 3) if final_margins else 0.0
+
+        rejected = [k for k in valid_letters if k not in selected_options]
+        sel_summary = ", ".join(f"{k} (m={final_margins[k]:+.1f})" for k in selected_options)
+        rej_summary = ", ".join(f"{k} (m={final_margins[k]:+.1f})" for k in rejected) if rejected else "không có"
+        base_reason = (
+            f"Chấm độc lập từng phương án (Binary Y/N): chọn {sel_summary}; loại {rej_summary}."
+        )
+        if cot_notes:
+            base_reason += " Kiểm chứng sâu: " + " | ".join(cot_notes[:2])
+        if low_conf_warning:
+            base_reason = "[Cảnh báo độ tin cậy thấp — chọn phương án cao nhất] " + base_reason
+
+        return {
+            "reasoning": _trim_to_max_words(base_reason, max_words=60),
+            "answer": predicted_answer,
+            "predicted_answer": predicted_answer,
+            "question_mode": "multi_choice",
+            "selected_options": selected_options,
+            "option_scores": option_scores,
+            "low_confidence_warning": low_conf_warning,
+            "question_type": q_type,
+            "confidence_margin": min_abs_margin,
+            "verifier_triggered": verifier_triggered,
+        }
+
+    def _answer_true_false(
+        self,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+        mode: str,
+        q_type: str,
+    ) -> Dict[str, Any]:
+        """
+        Chấm 2-way logit (A/B) cho câu Đúng/Sai; nếu |margin| < 3.0 tự động chạy thêm lượt
+        hoán đổi vị trí (A. Sai / B. Đúng) + Verifier/CoT để triệt tiêu thiên kiến hay chọn 'Đúng'.
+        """
+        valid_letters = ("A", "B")
+        tf_opts = {"A": options.get("A", "Đúng"), "B": options.get("B", "Sai")}
+        norm_mode = mode.strip().lower()
+
+        if self.backend == "vllm":
+            p_orig = self._vllm_format_messages(
+                SYSTEM_PROMPT_TRUE_FALSE,
+                self._build_user_prompt(question, tf_opts, contexts, fast_mode=True),
+            )
+            sp = self._vllm_make_sampling_params(max_tokens=1, choice_list=["A", "B"], logprobs=4)
+            ro_orig = self.vllm_engine.generate([p_orig], sp, use_tqdm=False)[0]
+            probe_ans, orig_probs, margin = self._vllm_extract_letter_probs(ro_orig, valid_letters)
+            opt_scores = {
+                k: {
+                    "prob": round(float(orig_probs[k]), 4),
+                    "margin": round(margin if k == probe_ans else -margin, 3),
+                }
+                for k in valid_letters
+            }
+        else:
+            probe_ans, orig_probs, margin, opt_scores = self._score_single_token_with_details_llama(
+                self.llm,
+                question,
+                tf_opts,
+                contexts,
+                system_prompt=SYSTEM_PROMPT_TRUE_FALSE,
+                valid_letters=valid_letters,
+            )
+
+        if norm_mode == "fast":
+            return {
+                "reasoning": f"Đúng/Sai siêu tốc 2-way (margin={margin:.2f}) -> chọn {probe_ans} ({tf_opts[probe_ans]}).",
+                "answer": probe_ans,
+                "predicted_answer": probe_ans,
+                "question_mode": "true_false",
+                "selected_options": [probe_ans],
+                "option_scores": opt_scores,
+                "low_confidence_warning": False,
+                "question_type": q_type,
+                "confidence_margin": margin,
+                "verifier_triggered": False,
+            }
+
+        final_ans = probe_ans
+        final_probs = dict(orig_probs)
+        verifier_triggered = False
+        final_reason = (
+            f"Kiểm định Đúng/Sai 2 chiều đạt độ tin cậy cao (margin={margin:.2f}), "
+            f"chốt {probe_ans} ({tf_opts[probe_ans]})."
+        )
+
+        # Nếu |margin| < 3.0 (hoặc mode=accurate) -> chạy hoán đổi vị trí A/B + CoT/Verifier khử thiên kiến
+        if abs(margin) < self.true_false_swap_margin or norm_mode == "accurate":
+            verifier_triggered = True
+            swapped_opts = {"A": tf_opts["B"], "B": tf_opts["A"]}
+            if self.backend == "vllm":
+                p_swap = self._vllm_format_messages(
+                    SYSTEM_PROMPT_TRUE_FALSE,
+                    self._build_user_prompt(question, swapped_opts, contexts, fast_mode=True),
+                )
+                sp = self._vllm_make_sampling_params(max_tokens=1, choice_list=["A", "B"], logprobs=4)
+                ro_swap = self.vllm_engine.generate([p_swap], sp, use_tqdm=False)[0]
+                _, swap_probs_new, _ = self._vllm_extract_letter_probs(ro_swap, valid_letters)
+            else:
+                _, swap_probs_new, _ = self._score_single_token_logprobs_llama(
+                    self.llm,
+                    question,
+                    swapped_opts,
+                    contexts,
+                    system_prompt=SYSTEM_PROMPT_TRUE_FALSE,
+                    valid_letters=valid_letters,
+                )
+
+            # Quy đổi xác suất lượt hoán đổi về nhãn gốc (swap A == orig B, swap B == orig A)
+            swap_probs_orig = {"A": swap_probs_new["B"], "B": swap_probs_new["A"]}
+            avg_primary = {k: 0.5 * (orig_probs[k] + swap_probs_orig[k]) for k in valid_letters}
+
+            # Kết hợp thêm Verifier 1.5B (cũng hoán đổi vị trí) nếu đang chạy llama.cpp
+            if self.backend != "vllm" and self.verifier_llm is not None:
+                _, v_orig, _ = self._score_single_token_logprobs_llama(
+                    self.verifier_llm,
+                    question,
+                    tf_opts,
+                    contexts,
+                    system_prompt=SYSTEM_PROMPT_TRUE_FALSE,
+                    valid_letters=valid_letters,
+                )
+                _, v_swap_new, _ = self._score_single_token_logprobs_llama(
+                    self.verifier_llm,
+                    question,
+                    swapped_opts,
+                    contexts,
+                    system_prompt=SYSTEM_PROMPT_TRUE_FALSE,
+                    valid_letters=valid_letters,
+                )
+                v_avg = {"A": 0.5 * (v_orig["A"] + v_swap_new["B"]), "B": 0.5 * (v_orig["B"] + v_swap_new["A"])}
+                final_probs = {
+                    k: self.primary_weight * avg_primary[k] + self.verifier_weight * v_avg[k]
+                    for k in valid_letters
+                }
+            else:
+                final_probs = avg_primary
+
+            deb_ans = max(valid_letters, key=lambda k: final_probs[k])
+            cot_res = self._run_tf_cot(question, tf_opts, contexts)
+            final_ans = cot_res["answer"]
+            final_reason = cot_res["reasoning"]
+
+            # Nếu hoán đổi vị trí + Verifier nghiêng rất mạnh sang nhãn khác CoT (>= 0.72), ưu tiên kết quả khử thiên kiến
+            if deb_ans != final_ans and final_probs.get(deb_ans, 0.0) >= 0.72:
+                final_ans = deb_ans
+                final_reason = _trim_to_max_words(
+                    f"[Khử thiên kiến hoán đổi A/B chọn {deb_ans}] {final_reason}",
+                    max_words=55,
+                )
+
+            p_a = max(min(final_probs["A"], 0.9999), 0.0001)
+            eff_m = round(math.log(p_a / (1.0 - p_a)), 3)
+            opt_scores = {
+                "A": {"prob": round(float(final_probs["A"]), 4), "margin": eff_m},
+                "B": {"prob": round(float(final_probs["B"]), 4), "margin": round(-eff_m, 3)},
+            }
+            margin = round(abs(eff_m), 3)
+
+        return {
+            "reasoning": final_reason,
+            "answer": final_ans,
+            "predicted_answer": final_ans,
+            "question_mode": "true_false",
+            "selected_options": [final_ans],
+            "option_scores": opt_scores,
+            "low_confidence_warning": False,
+            "question_type": q_type,
+            "confidence_margin": margin,
+            "verifier_triggered": verifier_triggered,
+        }
+
+    # ==========================================================================
+    # 6. GIAO DIỆN CÔNG KHAI: ĐƠN LẺ (`answer_mcq`) & HÀNG LOẠT (`answer_mcq_batch`)
+    # ==========================================================================
+
+    def answer_mcq(
+        self,
+        question: str,
+        options: Union[Dict[str, str], List[str]],
+        contexts: List[Union[str, Dict[str, Any]]],
+        mode: str = "accurate",
+        question_mode: str = "auto",
+    ) -> Dict[str, Any]:
+        norm_opts = normalize_mcq_options(options)
+        resolved_q_mode = (
+            detect_question_mode(question, norm_opts)
+            if (not question_mode or question_mode == "auto")
+            else question_mode.strip().lower()
+        )
+        # Bảo vệ: nếu chỉ có 2 phương án A/B thì luôn chạy nhánh true_false
+        if len(norm_opts) == 2:
+            resolved_q_mode = "true_false"
+
+        q_type = (
+            classify_question_type(question, norm_opts)[0]
+            if self.enable_question_router
+            else "FACTUAL_SPEC"
+        )
+
+        if resolved_q_mode == "multi_choice":
+            return self._answer_multi_choice(question, norm_opts, contexts, q_type=q_type)
+        if resolved_q_mode == "true_false":
+            return self._answer_true_false(question, norm_opts, contexts, mode=mode, q_type=q_type)
+
+        if self.backend == "vllm":
+            return self._answer_mcq_batch_vllm([(question, norm_opts, contexts)], mode=mode)[0]
+
+        norm_mode = mode.strip().lower()
+
+        # 1. Chế độ siêu tốc: 1-token last-logits (~150ms!)
+        if norm_mode == "fast":
+            letter, _, margin, opt_scores = self._score_single_token_with_details_llama(
+                self.llm, question, norm_opts, contexts
+            )
+            return {
+                "reasoning": "Chế độ suy luận siêu tốc (1-token trực tiếp từ ngữ cảnh).",
+                "answer": letter,
+                "predicted_answer": letter,
+                "question_mode": "single_choice",
+                "selected_options": [letter],
+                "option_scores": opt_scores,
+                "low_confidence_warning": False,
+                "question_type": q_type,
+                "confidence_margin": margin,
+                "verifier_triggered": False,
+            }
+
+        # 2. Thăm dò độ tin cậy bằng 1-token last-logits (~150ms!)
+        probe_ans, _, margin, opt_scores = self._score_single_token_with_details_llama(
+            self.llm, question, norm_opts, contexts
+        )
+
+        # Chế độ adaptive: câu rõ ràng chốt ngay để tối ưu 15% điểm tốc độ;
+        # Riêng câu hỏi PHỦ ĐỊNH/LOẠI TRỪ nâng ngưỡng an toàn (+3.0) để chống lỗi đảo cực logic!
+        effective_threshold = (
+            self.confidence_margin_threshold + 3.0
+            if q_type == "NEGATIVE_ELIMINATION"
+            else self.confidence_margin_threshold
+        )
+        if norm_mode == "adaptive" and margin >= effective_threshold:
+            return {
+                "reasoning": (
+                    f"LLM Chính (Qwen3-4B) đạt độ tin cậy cao (margin={margin:.2f}), "
+                    f"chốt nhanh đáp án {probe_ans}."
+                ),
+                "answer": probe_ans,
+                "predicted_answer": probe_ans,
+                "question_mode": "single_choice",
+                "selected_options": [probe_ans],
+                "option_scores": opt_scores,
+                "low_confidence_warning": False,
+                "question_type": q_type,
+                "confidence_margin": margin,
+                "verifier_triggered": False,
+            }
+
+        # 3. Nếu là câu CALCULATION_FORMULA chưa có kiểm chứng tĩnh -> chạy Safe Python Math Evaluator (+0.000B)
+        effective_contexts = contexts
+        if q_type == "CALCULATION_FORMULA" and not compute_formula_verification_hint(question, norm_opts):
+            math_note = self._run_safe_python_math_eval_llama(question, norm_opts)
+            if math_note:
+                effective_contexts = [math_note] + list(contexts)
+
+        # 3b. Suy luận Short-CoT JSON trên LLM Chính
+        cot_pred = self._run_primary_cot_llama(
+            question=question, options=norm_opts, contexts=effective_contexts
+        )
+        final_answer = cot_pred["answer"]
+        final_reasoning = cot_pred["reasoning"]
+        verifier_triggered = False
+        verifier_answer: Optional[str] = None
+
+        # 4. Dual-LLM Cross-Check theo luật đồng thuận cao
+        need_cross_check = (
+            self.verifier_llm is not None
+            and (margin < self.confidence_margin_threshold or cot_pred["answer"] != probe_ans)
+        )
+        if need_cross_check and self.verifier_llm is not None:
+            verifier_triggered = True
+            primary_debiased_ans, primary_debiased = self._score_with_cyclic_shuffle_llama(
+                self.llm, question, norm_opts, contexts
+            )
+            verifier_answer, verifier_probs = self._score_with_cyclic_shuffle_llama(
+                self.verifier_llm, question, norm_opts, contexts
+            )
+            for k in LETTERS:
+                blended_p = (
+                    self.primary_weight * primary_debiased.get(k, 0.0)
+                    + self.verifier_weight * verifier_probs.get(k, 0.0)
+                )
+                opt_scores[k]["prob"] = round(float(blended_p), 4)
+
+            unanimous_override = (
+                primary_debiased_ans == verifier_answer
+                and verifier_answer != final_answer
+                and primary_debiased.get(verifier_answer, 0.0) >= 0.60
+                and verifier_probs.get(verifier_answer, 0.0) >= 0.55
+            )
+            if unanimous_override:
+                logger.info(
+                    "Dual-LLM Cross-Check đồng thuận điều chỉnh: PrimaryCoT=%s -> %s "
+                    "(p_prim=%.2f, p_ver=%.2f, margin=%.2f)",
+                    final_answer,
+                    verifier_answer,
+                    primary_debiased.get(verifier_answer, 0.0),
+                    verifier_probs.get(verifier_answer, 0.0),
+                    margin,
+                )
+                final_answer = verifier_answer
+                final_reasoning = _trim_to_max_words(
+                    f"[Kiểm chứng chéo Dual-LLM đồng thuận chọn {verifier_answer}] {final_reasoning}",
+                    max_words=55,
+                )
+
+        return {
+            "reasoning": final_reasoning,
+            "answer": final_answer,
+            "predicted_answer": final_answer,
+            "question_mode": "single_choice",
+            "selected_options": [final_answer],
+            "option_scores": opt_scores,
+            "low_confidence_warning": False,
+            "question_type": q_type,
+            "confidence_margin": margin,
+            "verifier_triggered": verifier_triggered,
+            "primary_answer": cot_pred["answer"],
+            "verifier_answer": verifier_answer,
+        }
+
+    def answer_mcq_batch(
+        self,
+        items: List[Tuple[str, Union[Dict[str, str], List[str]], List[Union[str, Dict[str, Any]]]]],
+        mode: str = "adaptive",
+        question_modes: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Chấm hàng loạt: chạy song song trên vLLM (A30/L40S) hoặc tuần tự siêu nhanh trên llama.cpp."""
+        normalized_items = [
+            (q, normalize_mcq_options(opts), ctxs) for q, opts, ctxs in items
+        ]
+        resolved_modes: List[str] = []
+        for idx, (q, opts, _) in enumerate(normalized_items):
+            req_m = question_modes[idx] if (question_modes and idx < len(question_modes)) else "auto"
+            rm = detect_question_mode(q, opts) if (not req_m or req_m == "auto") else req_m.strip().lower()
+            if len(opts) == 2:
+                rm = "true_false"
+            resolved_modes.append(rm)
+
+        if self.backend == "vllm":
+            # Chạy song song toàn bộ câu single_choice trong 1 batch vLLM, các câu multi/TF chạy nhánh chuyên dụng
+            out_map: Dict[int, Dict[str, Any]] = {}
+            single_indices = [i for i, m in enumerate(resolved_modes) if m == "single_choice"]
+            if single_indices:
+                single_batch = [normalized_items[i] for i in single_indices]
+                single_preds = self._answer_mcq_batch_vllm(single_batch, mode=mode)
+                for i, pred in zip(single_indices, single_preds):
+                    out_map[i] = pred
+            for i, m in enumerate(resolved_modes):
+                if m != "single_choice":
+                    q, opts, ctxs = normalized_items[i]
+                    out_map[i] = self.answer_mcq(q, opts, ctxs, mode=mode, question_mode=m)
+            return [out_map[i] for i in range(len(normalized_items))]
+
+        return [
+            self.answer_mcq(q, opts, ctxs, mode=mode, question_mode=rm)
+            for (q, opts, ctxs), rm in zip(normalized_items, resolved_modes)
+        ]
+
+    def answer_freeform(
+        self,
+        question: str,
+        contexts: List[Union[str, Dict[str, Any]]],
+        max_tokens: int = 640,
+    ) -> Dict[str, Any]:
+        """
+        Chế độ Trợ lý Kỹ thuật Doanh nghiệp (Enterprise On-Premise Chat):
+        Trả lời tự do bằng tiếng Việt dựa hoàn toàn trên kho tài liệu nội bộ kèm cơ chế chống bịa đặt.
+        Hỗ trợ đồng thời cả backend `vllm` (A30/L40S) và `llama_cpp` (Windows).
+        """
+        max_context_chars = max((self.n_ctx - max_tokens - 550) * 2, 1800)
+        blocks: List[str] = []
+        used = 0
+        top_score = 0.0
+        for idx, ctx in enumerate(contexts, start=1):
+            if isinstance(ctx, dict):
+                top_score = max(top_score, float(ctx.get("rerank_score", 0.0)))
+                txt = str(ctx.get("text", "")).strip()
+            else:
+                txt = str(ctx).strip()
+            block = f"--- NGỮ CẢNH {idx} ---\n{txt}"
+            if used + len(block) > max_context_chars:
+                remain = max_context_chars - used
+                if remain > 220:
+                    blocks.append(block[:remain].rstrip() + "...")
+                break
+            blocks.append(block)
+            used += len(block) + 2
+
+        joined_ctx = "\n\n".join(blocks) if blocks else "(Không tìm thấy đoạn tài liệu phù hợp)"
+        grounded = bool(blocks) and (top_score >= 0.12 if contexts and isinstance(contexts[0], dict) else True)
+        user_prompt = (
+            f"TÀI LIỆU KỸ THUẬT NỘI BỘ:\n{joined_ctx}\n\n"
+            f"CÂU HỎI CỦA KỸ SƯ:\n{question.strip()}\n\n"
+            "Hãy trả lời chính xác, có cấu trúc (gạch đầu dòng nếu cần) dựa trên tài liệu trên và nêu rõ nguồn trích dẫn:"
+        )
+
+        if self.backend == "vllm":
+            from vllm import SamplingParams  # type: ignore
+
+            prompt_str = self._vllm_format_messages(SYSTEM_PROMPT_ENTERPRISE, user_prompt)
+            sp = SamplingParams(temperature=0.0, top_p=1.0, max_tokens=max_tokens)
+            out = self.vllm_engine.generate([prompt_str], sp, use_tqdm=False)[0]
+            answer_text = (out.outputs[0].text or "").strip()
+        else:
+            resp = self.llm.create_chat_completion(
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT_ENTERPRISE},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.0,
+                top_p=1.0,
+                max_tokens=max_tokens,
+            )
+            answer_text = str(resp["choices"][0]["message"]["content"]).strip()
+
+        if not answer_text:
+            answer_text = "Hiện chưa tìm thấy đủ căn cứ trong kho tài liệu nội bộ để trả lời câu hỏi này."
+            grounded = False
+
+        return {
+            "answer_text": answer_text,
+            "grounded": grounded,
+            "retrieval_confidence": round(top_score, 4),
+            "llm_backend": self.backend,
+        }
+
+    def close(self) -> None:
+        if self.vllm_engine is not None:
+            del self.vllm_engine
+            self.vllm_engine = None
+        for attr in ("verifier_llm", "llm"):
+            inst = getattr(self, attr, None)
+            if inst is not None:
+                close_fn = getattr(inst, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                setattr(self, attr, None)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()

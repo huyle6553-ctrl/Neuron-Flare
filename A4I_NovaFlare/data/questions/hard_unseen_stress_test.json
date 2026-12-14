@@ -1,0 +1,222 @@
+[
+  {
+    "id": "hard_01",
+    "question": "Với các loại cáp có lớp bọc cách ly là Polyethylen (hằng số điện môi ε = 2.3, hệ số giảm tốc độ k ≈ 0.67), công thức gần đúng tính thời gian lan truyền tín hiệu T_s (giây) theo chiều dài dây dẫn l (mét) là gì?",
+    "options": {
+      "A": "T_s (giây) = l (mét) / 300.000.000",
+      "B": "T_s (giây) = l (mét) / 200.000.000",
+      "C": "T_s (giây) = l (mét) / 100.000.000",
+      "D": "T_s (giây) = 2 * l (mét) / 300.000.000"
+    },
+    "answer": "B"
+  },
+  {
+    "id": "hard_02",
+    "question": "Trong giao thức HDLC (High Level Data-link Control), mỗi khung dữ liệu được mở đầu và kết thúc bằng dãy bit cờ hiệu (flag) nào, và kỹ thuật nhồi bit (bit stuffing) chèn thêm 1 bit 0 sau chuỗi bit nào?",
+    "options": {
+      "A": "Cờ hiệu 10101011; chèn 1 bit 0 sau chuỗi 4 bit 1 liên tiếp.",
+      "B": "Cờ hiệu 00001111; chèn 1 bit 0 sau chuỗi 6 bit 1 liên tiếp.",
+      "C": "Cờ hiệu 01111110; chèn 1 bit 0 sau chuỗi 5 bit 1 liên tiếp (11111).",
+      "D": "Cờ hiệu 11111111; chèn 1 bit 1 sau chuỗi 5 bit 0 liên tiếp."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "hard_03",
+    "question": "Theo điều kiện ràng buộc lv < 100.000.000n của phương pháp truy nhập bus CSMA/CD, đối với một mạng Fast Ethernet (100 Mbit/s) có chiều dài cáp 100 m thì chiều dài tối thiểu của một bức điện không thể ngắn hơn bao nhiêu bit?",
+    "options": {
+      "A": "100 bit.",
+      "B": "64 bit.",
+      "C": "256 bit.",
+      "D": "512 bit."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "hard_04",
+    "question": "Giả sử một bức điện có chiều dài n = 100 bit được truyền liên tục ở tốc độ 1200 bit/s. Theo bảng quan hệ giữa tỉ lệ lỗi còn lại R và thời gian trung bình giữa hai lần lỗi T_MTBF trong mục Bảo toàn dữ liệu, nếu R = 10^-10 thì T_MTBF đạt xấp xỉ bao nhiêu?",
+    "options": {
+      "A": "1 ngày.",
+      "B": "260 ngày.",
+      "C": "260.000 năm.",
+      "D": "26 năm."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "hard_05",
+    "question": "Theo đặc tính điện học của chuẩn truyền dẫn RS-232 (Hình 2.35), hai khoảng điện áp từ +3V đến +15V và từ -15V đến -3V lần lượt tương ứng với giá trị logic nào?",
+    "options": {
+      "A": "Khoảng +3V đến +15V ứng với logic 1; khoảng -15V đến -3V ứng với logic 0.",
+      "B": "Khoảng +3V đến +15V ứng với logic 0; khoảng -15V đến -3V ứng với logic 1.",
+      "C": "Cả hai khoảng đều ứng với logic 1; khoảng -3V đến +3V ứng với logic 0.",
+      "D": "Khoảng 0V đến +5V ứng với logic 1; khoảng -5V đến 0V ứng với logic 0."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "hard_06",
+    "question": "Theo Bảng 2.4 tóm tắt các thông số quan trọng của chuẩn RS-485, dải điện áp chế độ chung V_CM cho phép và trở kháng đầu vào tối thiểu của bộ thu (1 Unit Load) lần lượt là bao nhiêu?",
+    "options": {
+      "A": "V_CM từ -7V đến +7V; trở kháng đầu vào tối thiểu 4 kΩ.",
+      "B": "V_CM từ -15V đến +15V; trở kháng đầu vào tối thiểu 3 kΩ.",
+      "C": "V_CM từ -7V đến +12V; trở kháng đầu vào tối thiểu 12 kΩ.",
+      "D": "V_CM từ -1V đến +3V; trở kháng đầu vào tối thiểu 54 Ω."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "hard_07",
+    "question": "Theo Bảng 2.6 về các bộ cung cấp nguồn chuẩn cho chuẩn MBP (IEC 1158-2) với mỗi trạm tiêu hao 10 mA, bộ nguồn Kiểu III (mức an toàn riêng EEx ib IIB, 13.5V, dòng tối đa 250 mA, công suất 4.2W) cho phép cấp nguồn tối đa bao nhiêu trạm?",
+    "options": {
+      "A": "22 trạm.",
+      "B": "9 trạm.",
+      "C": "32 trạm.",
+      "D": "16 trạm."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "hard_08",
+    "question": "Theo công thức của Shannon trình bày trong Chương 3 (Phương tiện truyền dẫn), tốc độ truyền bit tối đa (bit/s) của một kênh truyền dẫn có băng thông H (Hz) chịu tác động của nhiễu với tỉ lệ tín hiệu-nhiễu S/N là bao nhiêu?",
+    "options": {
+      "A": "2H * log2(X)",
+      "B": "H * (S/N)",
+      "C": "2H * log2(1 + S/N)",
+      "D": "H * log2(1 + S/N)"
+    },
+    "answer": "D"
+  },
+  {
+    "id": "hard_09",
+    "question": "Theo Bảng 4.1 (chiều dài tối đa của một đoạn mạng PROFIBUS sử dụng cáp STP loại A), khi tốc độ truyền là 500 kbit/s và 1500 kbit/s thì chiều dài tối đa của một đoạn mạng lần lượt là bao nhiêu?",
+    "options": {
+      "A": "1000 m (ở 500 kbit/s) và 400 m (ở 1500 kbit/s).",
+      "B": "400 m (ở 500 kbit/s) và 200 m (ở 1500 kbit/s).",
+      "C": "1200 m (ở 500 kbit/s) và 100 m (ở 1500 kbit/s).",
+      "D": "200 m (ở 500 kbit/s) và 100 m (ở 1500 kbit/s)."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "hard_10",
+    "question": "Trong bảng ngữ nghĩa khung bức điện lớp 2 (FDL) của PROFIBUS (Bảng 4.2), byte khởi đầu SD2 = 68H được dùng để phân biệt loại khung nào?",
+    "options": {
+      "A": "Khung Token chỉ gồm 3 byte (SD4, DA, SA).",
+      "B": "Khung có chiều dài cố định không mang dữ liệu (SD1 = 10H).",
+      "C": "Khung có chiều dài thông tin thay đổi từ 1 đến 246 byte dữ liệu (kèm LE, LEr).",
+      "D": "Khung có chiều dài cố định luôn mang đúng 8 byte dữ liệu (SD3 = A2H)."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "hard_11",
+    "question": "Trong cơ chế đồng bộ hóa dữ liệu vào/ra của PROFIBUS-DP, sự khác biệt chính giữa hai lệnh điều khiển gửi đồng loạt SYNC và FREEZE là gì?",
+    "options": {
+      "A": "SYNC dùng để đồng bộ hóa đầu ra (giữ đầu ra cho tới lệnh SYNC tiếp theo), còn FREEZE dùng để đồng bộ hóa đầu vào (đóng băng bộ đệm đầu vào cho tới lệnh FREEZE tiếp theo).",
+      "B": "SYNC dùng để đồng bộ hóa đầu vào, còn FREEZE dùng để đồng bộ hóa đầu ra.",
+      "C": "SYNC dùng để đưa toàn bộ trạm chủ về trạng thái STOP, còn FREEZE dùng để reset địa chỉ các trạm tớ.",
+      "D": "Cả SYNC và FREEZE đều chỉ có tác dụng truyền nạp tập tin cấu hình GSD."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "hard_12",
+    "question": "Trong cấu trúc khung dữ liệu và khung lỗi của mạng CAN (Mục 4.2.4), dãy kiểm soát lỗi CRC dài bao nhiêu bit và cờ lỗi chủ động (Active Error Flag) gồm bao nhiêu bit trội liền nhau?",
+    "options": {
+      "A": "CRC dài 8 bit và cờ lỗi chủ động gồm 8 bit lặn liền nhau.",
+      "B": "CRC dài 16 bit và cờ lỗi chủ động gồm 5 bit trội liền nhau.",
+      "C": "CRC dài 32 bit và cờ lỗi chủ động gồm 7 bit lặn liền nhau.",
+      "D": "CRC dài 15 bit (kèm 1 bit lặn phân cách) và cờ lỗi chủ động gồm 6 bit trội liền nhau."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "hard_13",
+    "question": "Mạng DeviceNet sử dụng cấu trúc đường trục/đường nhánh với 3 mức tốc độ 125 kbit/s, 250 kbit/s và 500 kbit/s. Chiều dài đường trục (trunkline) tối đa tương ứng và giới hạn chiều dài đường nhánh (dropline) là bao nhiêu?",
+    "options": {
+      "A": "Đường trục tối đa 1200 m / 500 m / 200 m; đường nhánh dưới 12 m.",
+      "B": "Đường trục tối đa 500 m / 250 m / 100 m; đường nhánh hạn chế dưới 6 m.",
+      "C": "Đường trục tối đa 1000 m / 400 m / 40 m; đường nhánh hạn chế dưới 0.3 m.",
+      "D": "Đường trục tối đa 1900 m / 1200 m / 400 m; đường nhánh tối đa 120 m."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "hard_14",
+    "question": "Trong chế độ truyền Modbus RTU, toàn bộ khung thông báo phải được truyền liên tục thành một dòng. Nếu xuất hiện khoảng trống yên lặng lớn hơn bao nhiêu thời gian ký tự trước khi truyền xong toàn bộ khung thì thiết bị nhận sẽ hủy bỏ thông báo chưa đầy đủ đó?",
+    "options": {
+      "A": "Lớn hơn 1 giây.",
+      "B": "Lớn hơn 3.5 thời gian ký tự.",
+      "C": "Lớn hơn 1.5 thời gian ký tự.",
+      "D": "Lớn hơn 20 ms."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "hard_15",
+    "question": "Trong cấu trúc bức điện của hệ thống INTERBUS, mỗi khung truyền tuần hoàn ở lớp 2 bắt đầu bằng dãy 16 bit gọi là gì, và nếu thời gian rỗi ở lớp 1 vượt quá ngưỡng bao nhiêu thì tất cả các trạm coi hệ thống bị lỗi?",
+    "options": {
+      "A": "Từ loopback (16 bit / 2 byte); ngưỡng thời gian rỗi lớn hơn 20 ms.",
+      "B": "Từ preamble (56 bit); ngưỡng thời gian rỗi lớn hơn 33 thời gian bit.",
+      "C": "Byte khởi đầu SD1 (8 bit); ngưỡng thời gian rỗi lớn hơn 5 ms.",
+      "D": "Từ Start Delimiter (8 bit); ngưỡng thời gian rỗi lớn hơn 1 giây."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "hard_16",
+    "question": "Đối với hệ thống bus cảm biến/chấp hành AS-i chạy ở tốc độ cố định 167 kbit/s, số trạm tớ tối đa trong một mạng, thời gian chu kỳ bus tối đa và chiều dài cố định của bức điện lời gọi (master) / trả lời (slave) lần lượt là bao nhiêu?",
+    "options": {
+      "A": "Tối đa 64 trạm tớ, chu kỳ tối đa 10 ms, lời gọi 16 bit và trả lời 8 bit.",
+      "B": "Tối đa 32 trạm tớ, chu kỳ tối đa 2 ms, lời gọi 11 bit và trả lời 11 bit.",
+      "C": "Tối đa 126 trạm tớ, chu kỳ tối đa 20 ms, lời gọi 32 bit và trả lời 16 bit.",
+      "D": "Tối đa 31 trạm tớ, chu kỳ tối đa không quá 5 ms, lời gọi 14 bit và trả lời 7 bit."
+    },
+    "answer": "D"
+  },
+  {
+    "id": "hard_17",
+    "question": "Trong cơ chế giao tiếp của Foundation Fieldbus H1, để điều phối trao đổi dữ liệu lập lịch (tuần hoàn) và không lập lịch (cảnh báo, tham số), bộ Link Active Scheduler (LAS) lần lượt gửi hai loại thông báo nào tới các trạm?",
+    "options": {
+      "A": "Gửi SDA cho giao tiếp lập lịch và SDN cho giao tiếp không lập lịch.",
+      "B": "Gửi Compel Data (CD) cho giao tiếp lập lịch và Pass Token (PT) cho giao tiếp không lập lịch.",
+      "C": "Gửi SYNC cho giao tiếp lập lịch và FREEZE cho giao tiếp không lập lịch.",
+      "D": "Gửi Bit-Strobe cho giao tiếp lập lịch và Explicit Message cho giao tiếp không lập lịch."
+    },
+    "answer": "B"
+  },
+  {
+    "id": "hard_18",
+    "question": "Theo thuật toán Binary Exponential Backoff (BEB) trong Ethernet IEEE 802.3, sau 10 lần xung đột thì số khe thời gian chờ tối đa được giữ lại ở mức bao nhiêu, và sau bao nhiêu lần xung đột liên tiếp thì trạm coi là lỗi hệ thống?",
+    "options": {
+      "A": "Giữ ở mức 512 khe thời gian; báo lỗi hệ thống sau 8 lần xung đột liên tiếp.",
+      "B": "Giữ ở mức 255 khe thời gian; báo lỗi hệ thống sau 12 lần xung đột liên tiếp.",
+      "C": "Giữ ở mức 1023 khe thời gian; báo lỗi hệ thống sau 16 lần xung đột liên tiếp.",
+      "D": "Giữ ở mức 2048 khe thời gian; báo lỗi hệ thống sau 32 lần xung đột liên tiếp."
+    },
+    "answer": "C"
+  },
+  {
+    "id": "hard_19",
+    "question": "Khác với chuẩn 100BASE-T4 (dùng 4 đôi dây xoắn hạng 3), chuẩn Fast Ethernet 100BASE-TX dùng cáp đôi dây xoắn hạng 5 (tần số nhịp 125 MHz) và áp dụng phương pháp mã hóa bit nào?",
+    "options": {
+      "A": "Mã hóa 4B5B (mã hóa mỗi 4 bit thành tổ hợp 5 bit trên đường truyền).",
+      "B": "Mã hóa Manchester hai mức truyền thống giống 10BASE-T.",
+      "C": "Mã hóa điều chế xung xoay chiều APM.",
+      "D": "Mã hóa dịch tần số FSK."
+    },
+    "answer": "A"
+  },
+  {
+    "id": "hard_20",
+    "question": "Theo Bảng 5.2 về các khối chức năng giao tiếp (CFB) trong chuẩn IEC 61131-5 (Chương 5), cặp khối chức năng nào phục vụ điều khiển khóa liên động (interlocked) và cặp nào phục vụ thu thập dữ liệu kiểu lập trình không cần yêu cầu (unsolicited)?",
+    "options": {
+      "A": "READ / WRITE cho điều khiển liên động và STATUS / USTATUS cho thu thập dữ liệu kiểu lập trình.",
+      "B": "CONNECT / REMOTE_VAR cho điều khiển liên động và ALARM / NOTIFY cho thu thập dữ liệu kiểu lập trình.",
+      "C": "USEND / URCV cho điều khiển liên động và READ / WRITE cho thu thập dữ liệu kiểu lập trình.",
+      "D": "SEND / RCV cho điều khiển khóa liên động và USEND / URCV cho thu thập dữ liệu kiểu lập trình."
+    },
+    "answer": "D"
+  }
+]

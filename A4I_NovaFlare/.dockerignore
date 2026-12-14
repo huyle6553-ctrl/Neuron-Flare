@@ -1,0 +1,19 @@
+# Loại trừ các thư mục ảo, bộ nhớ đệm và rác build để đóng gói Docker nhanh và gọn
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.venv_gpu/
+venv/
+env/
+.cache/
+.uv_cache/
+.git/
+.idea/
+.vscode/
+.vs/
+.tools/
+.pytest_cache/
+models/hf_cache/
+data_train/
+*.log

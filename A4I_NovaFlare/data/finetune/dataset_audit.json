@@ -1,0 +1,27 @@
+{
+  "unique_source_questions": 70,
+  "train_unique_questions": 56,
+  "val_unique_questions": 14,
+  "train_samples_after_cyclic_aug": 224,
+  "val_samples": 14,
+  "leakage_count": 0,
+  "train_label_distribution": {
+    "A": 56,
+    "B": 56,
+    "C": 56,
+    "D": 56
+  },
+  "val_label_distribution": {
+    "A": 4,
+    "B": 3,
+    "C": 2,
+    "D": 5
+  },
+  "target_base_model": "Qwen/Qwen3-4B-Instruct-2507",
+  "files_used": [
+    "hackathon_textbook_benchmark.json",
+    "hard_unseen_stress_test.json",
+    "sample_questions.json",
+    "stageB_adversarial_stress_test.json"
+  ]
+}
