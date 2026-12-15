@@ -154,12 +154,63 @@ def download_small_repo_configs(repo_id: str, target_dir: Path) -> None:
     shutil.rmtree(target_dir / ".cache", ignore_errors=True)
 
 
-def download_all_models(config_path: str = "config.yaml", include_hf_bf16: bool = False) -> None:
+def download_ocr_and_math_models() -> None:
+    """Tải bộ trọng số OCR Tiếng Việt (VietOCR) và OCR Toán học 2D (MFD-1.5 + MFR-1.5, MIT)."""
+    import yaml
+
+    # A. VietOCR (vgg_seq2seq.pth + config.yml)
+    viet_dir = resolve_path("models/vietocr")
+    viet_dir.mkdir(parents=True, exist_ok=True)
+    viet_pth = viet_dir / "vgg_seq2seq.pth"
+    viet_cfg = viet_dir / "config.yml"
+    if not viet_cfg.exists():
+        logger.info("Đang tải cấu hình VietOCR (base.yml + vgg-seq2seq.yml)...")
+        base_raw = urllib.request.urlopen(
+            "https://vocr.vn/data/vietocr/config/base.yml", timeout=30
+        ).read().decode("utf-8")
+        seq_raw = urllib.request.urlopen(
+            "https://vocr.vn/data/vietocr/config/vgg-seq2seq.yml", timeout=30
+        ).read().decode("utf-8")
+        cfg_data = yaml.safe_load(base_raw) or {}
+        seq_data = yaml.safe_load(seq_raw) or {}
+        for k, v in seq_data.items():
+            if isinstance(v, dict) and isinstance(cfg_data.get(k), dict):
+                cfg_data[k].update(v)
+            else:
+                cfg_data[k] = v
+        viet_cfg.write_text(yaml.safe_dump(cfg_data, allow_unicode=True), encoding="utf-8")
+    if not viet_pth.exists() or viet_pth.stat().st_size < 10_000_000:
+        resilient_range_download("https://vocr.vn/data/vietocr/vgg_seq2seq.pth", viet_pth)
+
+    # B. Pix2Text 2D Math OCR (MFD-1.5 + MFR-1.5 ONNX, MIT)
+    for repo_id, sub_dir in [
+        ("breezedeus/pix2text-mfd-1.5", "models/math_ocr/mfd-1.5"),
+        ("breezedeus/pix2text-mfr-1.5", "models/math_ocr/mfr-1.5"),
+    ]:
+        dest = resolve_path(sub_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+        if not any(dest.glob("*.onnx")):
+            logger.info("Đang tải bộ trọng số ONNX '%s' -> '%s'...", repo_id, dest)
+            snapshot_download(
+                repo_id=repo_id,
+                local_dir=str(dest),
+                allow_patterns=["*.onnx", "*.json", "*.txt", "*.yaml", "*.yml", "LICENSE*", "README*"],
+            )
+            shutil.rmtree(dest / ".cache", ignore_errors=True)
+        else:
+            logger.info("Đã có sẵn trọng số ONNX tại '%s'.", dest)
+
+
+def download_all_models(
+    config_path: str = "config.yaml",
+    include_hf_bf16: bool = False,
+    docker_single: bool = False,
+) -> None:
     config = load_config(config_path)
     models_cfg = config["models"]
     verifier_cfg = models_cfg.get("verifier_llm", {})
-    has_verifier = bool(verifier_cfg.get("enabled", False))
-    total_steps = 3 + int(has_verifier) + int(include_hf_bf16)
+    has_verifier = bool(verifier_cfg.get("enabled", False)) and (not docker_single)
+    total_steps = 4 + int(has_verifier) + int(include_hf_bf16)
 
     # 1. Embedding BAAI/bge-m3
     emb_cfg = models_cfg["embedding"]
@@ -197,8 +248,12 @@ def download_all_models(config_path: str = "config.yaml", include_hf_bf16: bool 
     logger.info("[3/%d] Kiểm tra / tải LLM Chính GGUF '%s'...", total_steps, llm_file.name)
     resilient_range_download(llm_url, llm_file)
 
-    # 4. LLM Kiểm chứng (Qwen2.5-1.5B-Instruct Q4_K_M) nếu bật Dual-LLM
-    step_idx = 4
+    # 4. OCR Tiếng Việt (VietOCR) + OCR Toán học 2D (MFD-1.5 & MFR-1.5 ONNX, MIT)
+    logger.info("[4/%d] Kiểm tra / tải VietOCR + 2D MathOCR (MFD-1.5 + MFR-1.5)...", total_steps)
+    download_ocr_and_math_models()
+
+    # 5. LLM Kiểm chứng (Qwen2.5-1.5B-Instruct Q4_K_M) nếu bật Dual-LLM (tự bỏ qua ở chế độ --docker-single 5.23B)
+    step_idx = 5
     if has_verifier:
         ver_file = resolve_path(verifier_cfg["model_path"])
         shutil.rmtree(ver_file.parent / ".cache", ignore_errors=True)
@@ -239,5 +294,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Tải thêm trọng số HF BF16 đầy đủ của Qwen3-4B để chạy vLLM trên Linux A30/L40S.",
     )
+    parser.add_argument(
+        "--docker-single",
+        action="store_true",
+        help="Chỉ tải đúng 7 model chạy thực tế trong Docker (5.23B <= 7.0B, bỏ qua Qwen2.5-1.5B thừa).",
+    )
     cli_args = parser.parse_args()
-    download_all_models(config_path=cli_args.config, include_hf_bf16=cli_args.include_hf_bf16)
+    download_all_models(
+        config_path=cli_args.config,
+        include_hf_bf16=cli_args.include_hf_bf16,
+        docker_single=cli_args.docker_single,
+    )

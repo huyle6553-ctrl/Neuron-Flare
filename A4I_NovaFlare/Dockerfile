@@ -29,13 +29,16 @@ RUN pip install --upgrade pip setuptools wheel
 RUN pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124 || \
+RUN pip install --prefer-binary llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124 || \
     (LIBRARY_PATH=/usr/local/cuda/lib64/stubs:$LIBRARY_PATH \
      CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=75;80;86;89 -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath-link,/usr/local/cuda/lib64/stubs" \
      FORCE_CMAKE=1 \
+     MAX_JOBS=4 \
      pip install llama-cpp-python --no-binary llama-cpp-python)
 
-RUN pip install -r /tmp/requirements.txt && pip install --no-deps vietocr
+RUN grep -Ev "^(llama-cpp-python|torch)" /tmp/requirements.txt > /tmp/requirements_docker.txt \
+    && pip install -r /tmp/requirements_docker.txt \
+    && pip install --no-deps vietocr
 
 
 FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04 AS runtime
@@ -44,6 +47,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
+    LD_LIBRARY_PATH="/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64" \
     OFFLINE_MODE=1 \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \

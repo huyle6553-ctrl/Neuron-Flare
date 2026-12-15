@@ -20,7 +20,7 @@ models/*
 !models/.gitkeep
 !models/README.md
 
-# Bộ nhớ đệm chỉ mục lớn (có thể tạo lại bằng `python src/ingest.py`)
+# Bộ nhớ đệm chỉ mục (giữ lại đúng 6 file chỉ mục chính ~9.7 MB để Docker/GitHub Actions chạy ngay không cần OCR lại 271 trang!)
 vector_store/*.index
 vector_store/*.pkl
 vector_store/*.pt
@@ -28,6 +28,12 @@ vector_store/*.db
 vector_store/*.json
 !vector_store/.gitkeep
 !vector_store/README.md
+!vector_store/faiss.index
+!vector_store/bm25.pkl
+!vector_store/vectors.pt
+!vector_store/chunks.json
+!vector_store/suggestions.db
+!vector_store/final_audit_certificate.json
 
 # File PDF thô dung lượng lớn (tùy chọn giữ README)
 data_train/*.pdf

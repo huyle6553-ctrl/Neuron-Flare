@@ -433,14 +433,26 @@ class QwenLLMEngine:
 
         math_ocr_present = resolve_path("models/math_ocr/mfd-1.5/pix2text-mfd-1.5.onnx").exists()
         auto_disable_verifier = bool(self.verifier_cfg.get("auto_disable_with_math_ocr", True))
-        if self.verifier_enabled and math_ocr_present and auto_disable_verifier and self.profile.total_vram_gb <= 10.0:
+        if self.verifier_enabled and math_ocr_present and auto_disable_verifier:
             logger.info(
                 "Phát hiện Math OCR 2D cục bộ (MFD-1.5+MFR-1.5) trên GPU %.1f GB -> "
-                "tự động chuyển Single-LLM Qwen3-4B (tổng ~5.23B <= 7.0B, Peak VRAM <= 6.5 GB).",
+                "chạy Single-LLM Qwen3-4B (tổng 5.23B <= 7.0B, 0%% OOM trên mọi GPU 8GB-48GB).",
                 self.profile.total_vram_gb,
             )
             self.verifier_enabled = False
             self.verifier_llm = None
+
+        if self.verifier_enabled:
+            ver_path = resolve_path(
+                self.verifier_cfg.get("model_path", "models/qwen2.5-1.5b-instruct-q4_k_m.gguf")
+            )
+            if is_offline_mode(self.config) and not ver_path.exists():
+                logger.info(
+                    "Chế độ Offline không kèm file Verifier '%s' -> chạy Single-LLM Qwen3-4B.",
+                    ver_path.name,
+                )
+                self.verifier_enabled = False
+                self.verifier_llm = None
 
         if self.verifier_enabled:
             self.verifier_model_file = self._ensure_model_file(

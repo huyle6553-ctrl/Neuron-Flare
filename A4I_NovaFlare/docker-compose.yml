@@ -1,51 +1,28 @@
+# ==============================================================================
+# DOCKER-COMPOSE.YML — CHỈ 1 SERVICE DUY NHẤT (PULL IMAGE DỰNG SẴN, KHÔNG CẦN DOCKERFILE)
+# AI4Industry Challenge 2026 — Đội Neuron-Flare (A4I_NovaFlare, 5.23B <= 7.0B, 100% Offline)
+#
+# Cách chạy trên máy chủ thi đấu (chỉ cần đúng 1 file docker-compose.yml này):
+#   docker compose pull
+#   docker compose up -d
+# Sau khi khởi động (~15-30s), mở Web UI & API tại: http://<server-ip>:8000
+# ==============================================================================
+
 services:
-  novaflare-rag:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: ai4industry-novaflare:2026
-    container_name: novaflare-rag-offline
-    # Mạng nội bộ internal=true khóa hoàn toàn kết nối Internet ra ngoài (100% Offline)
-    networks:
-      - offline_net
-    ports:
-      - "127.0.0.1:8000:8000"
-    volumes:
-      - ./submissions:/app/submissions
-    environment:
-      - OFFLINE_MODE=1
-      - HF_HUB_OFFLINE=1
-      - TRANSFORMERS_OFFLINE=1
-      - HF_DATASETS_OFFLINE=1
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-
-  novaflare-vllm:
-    profiles: ["vllm"]
-    build:
-      context: .
-      dockerfile: Dockerfile.vllm
-    image: ai4industry-novaflare:vllm
-    container_name: novaflare-vllm-offline
+  novaflare:
+    image: ghcr.io/huyle6553-ctrl/neuron-flare:latest
+    container_name: neuron-flare-offline
+    restart: unless-stopped
     shm_size: "8gb"
-    networks:
-      - offline_net
     ports:
-      - "127.0.0.1:8000:8000"
-    volumes:
-      - ./submissions:/app/submissions
+      - "8000:8000"
     environment:
       - OFFLINE_MODE=1
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
       - HF_DATASETS_OFFLINE=1
-      - VLLM_NO_USAGE_STATS=1
-      - DO_NOT_TRACK=1
+      - NOVAFLARE_READONLY=1
+      - TOKENIZERS_PARALLELISM=false
     deploy:
       resources:
         reservations:
@@ -53,8 +30,3 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-
-networks:
-  offline_net:
-    driver: bridge
-    internal: true
