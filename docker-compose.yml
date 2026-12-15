@@ -1,12 +1,4 @@
-# ==============================================================================
-# DOCKER-COMPOSE.YML — CHỈ 1 SERVICE DUY NHẤT (PULL IMAGE DỰNG SẴN, KHÔNG CẦN DOCKERFILE)
-# AI4Industry Challenge 2026 — Đội Neuron-Flare (A4I_NovaFlare, 5.23B <= 7.0B, 100% Offline)
-#
-# Cách chạy trên máy chủ thi đấu (chỉ cần đúng 1 file docker-compose.yml này):
-#   docker compose pull
-#   docker compose up -d
-# Sau khi khởi động (~15-30s), mở Web UI & API tại: http://<server-ip>:8000
-# ==============================================================================
+
 
 services:
   novaflare:
