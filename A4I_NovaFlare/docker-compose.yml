@@ -1,21 +1,16 @@
-# ==============================================================================
-# DOCKER-COMPOSE.YML — CHỈ 1 SERVICE DUY NHẤT (PULL IMAGE DỰNG SẴN, KHÔNG CẦN DOCKERFILE)
-# AI4Industry Challenge 2026 — Đội Neuron-Flare (A4I_NovaFlare, 5.23B <= 7.0B, 100% Offline)
-#
-# Cách chạy trên máy chủ thi đấu (chỉ cần đúng 1 file docker-compose.yml này):
-#   docker compose pull
-#   docker compose up -d
-# Sau khi khởi động (~15-30s), mở Web UI & API tại: http://<server-ip>:8000
-# ==============================================================================
-
 services:
   novaflare:
     image: ghcr.io/huyle6553-ctrl/neuron-flare:latest
-    container_name: neuron-flare-offline
+    container_name: neuron-flare-9000
+    networks:
+      default: {}
+      tunnel-net:
+        aliases:
+          - neuron-flare-ai4i-9000
+    ports:
+      - "9000:8000"
     restart: unless-stopped
     shm_size: "8gb"
-    ports:
-      - "8000:8000"
     environment:
       - OFFLINE_MODE=1
       - HF_HUB_OFFLINE=1
@@ -28,5 +23,10 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: all
+              count: 1
               capabilities: [gpu]
+
+networks:
+  tunnel-net:
+    external: true
+    name: tunnel-net

@@ -1,13 +1,16 @@
-
-
 services:
   novaflare:
     image: ghcr.io/huyle6553-ctrl/neuron-flare:latest
-    container_name: neuron-flare-offline
+    container_name: neuron-flare-9000
+    networks:
+      default: {}
+      tunnel-net:
+        aliases:
+          - neuron-flare-ai4i-9000
+    ports:
+      - "9000:8000"
     restart: unless-stopped
     shm_size: "8gb"
-    ports:
-      - "8000:8000"
     environment:
       - OFFLINE_MODE=1
       - HF_HUB_OFFLINE=1
@@ -20,5 +23,10 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: all
+              count: 1
               capabilities: [gpu]
+
+networks:
+  tunnel-net:
+    external: true
+    name: tunnel-net
