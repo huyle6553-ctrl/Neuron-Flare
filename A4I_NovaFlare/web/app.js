@@ -709,6 +709,10 @@ function setRawTextDirty(flag) {
 
 function markSingleDirty() {
   hasUserEditedSingle = true;
+  // Phần 3.3: Hủy triệt để ngữ cảnh OCR cũ khi người dùng sửa tay câu hỏi/phương án
+  attachedImageIsSupplementary = false;
+  attachSupplementaryImgChk.checked = false;
+  attachSupplementaryWrap.classList.add("hidden");
   if (lastSinglePredictState || !document.getElementById("resultContent").classList.contains("hidden")) {
     isDirty = true;
     dirtyResultNotice.classList.remove("hidden");
@@ -860,11 +864,17 @@ async function applyEditedTextFromBox(andSolve) {
       }
 
       if (andSolve) {
-        unifiedParseStatus.textContent = "✓ Đã cập nhật câu hỏi sạch • Đang giải lại ngay...";
+        unifiedParseStatus.textContent = it.auto_synthesized_tf
+          ? "✓ Tự nhận diện Đúng/Sai ẩn (A: Đúng / B: Sai) • Đang giải ngay..."
+          : "✓ Đã cập nhật câu hỏi sạch • Đang giải lại ngay...";
         await runSinglePredict();
-        unifiedParseStatus.textContent = "✓ Đã cập nhật câu hỏi sạch & trả lời xong!";
+        unifiedParseStatus.textContent = it.auto_synthesized_tf
+          ? "✓ Đã nhận diện Đúng/Sai ẩn & trả lời xong!"
+          : "✓ Đã cập nhật câu hỏi sạch & trả lời xong!";
       } else {
-        unifiedParseStatus.textContent = "✓ Đã cập nhật sạch vào khung Câu hỏi & Phương án bên dưới.";
+        unifiedParseStatus.textContent = it.auto_synthesized_tf
+          ? "✓ Tự nhận diện Đúng/Sai ẩn → Đã điền sẵn A: Đúng / B: Sai."
+          : "✓ Đã cập nhật sạch vào khung Câu hỏi & Phương án bên dưới.";
         markSingleDirty();
       }
     } else {
@@ -997,10 +1007,17 @@ async function handleUnifiedFile(file) {
         unifiedWarningPill.classList.remove("hidden");
       }
       if (autoSolveChk.checked) {
-        unifiedParseStatus.textContent += " • Bước 2/2: Đang tự động suy luận...";
+        unifiedParseStatus.textContent += it.auto_synthesized_tf
+          ? " • Tự điền Đúng/Sai ẩn & đang giải ngay..."
+          : " • Bước 2/2: Đang tự động suy luận...";
         await runSinglePredict();
-        unifiedParseStatus.textContent = "✓ Đã phân tách & trả lời xong!";
+        unifiedParseStatus.textContent = it.auto_synthesized_tf
+          ? "✓ Đã nhận diện Đúng/Sai ẩn & trả lời xong!"
+          : "✓ Đã phân tách & trả lời xong!";
       } else {
+        if (it.auto_synthesized_tf) {
+          unifiedParseStatus.textContent += " • Tự điền sẵn A: Đúng / B: Sai.";
+        }
         clearSingleDirty();
       }
     } else {
@@ -1130,6 +1147,32 @@ function looksLikeFullExamText(raw) {
       if (after.length === 2 && after.every((x) => /^(?:đúng|sai|true|false)\b/i.test(x))) return true;
     }
   }
+
+  // 8) Phần 1.3: Đúng/Sai ẩn (không ghi sẵn A. Đúng / B. Sai), kèm hàng rào chống câu hỏi mở/số liệu
+  const forbiddenOpenTF =
+    /\b(?:bao\s+nhiêu|bằng\s+mấy|là\s+gì|những\s+\S+(?:\s+\S+){0,4}\s+nào|các\s+\S+(?:\s+\S+){0,4}\s+nào|chọn\s+(?:2|3|4|hai|ba|bốn|nhiều)\s+(?:đáp\s+án|phương\s+án|ý|lựa\s+chọn))\b/i.test(
+      text
+    );
+  const leftoverBCD = /(?:^|\n|\s{2,})\s*(?:\*\*|\*|\(|\[)?[B-Db-d]\s*[.):\]]\s+\S/m.test(text);
+  if (!forbiddenOpenTF && !leftoverBCD) {
+    if (
+      /(?:\(\s*đúng\s*\/\s*sai\s*\)|\bđúng\s+hay\s+(?:là\s+)?sai\b|\bđúng\s*\/\s*sai\b|\bcó\s+đúng\s+(?:hay\s+)?không\b|\bđúng\s+không\b|\bchính\s+xác\s+hay\s+không\b|\btrue\s+or\s+false\b|\btrue\s*\/\s*false\b)/i.test(
+        text
+      )
+    ) {
+      return true;
+    }
+    const hasIntro =
+      /\b(?:xét\s+(?:nhận\s+định|phát\s+biểu|khẳng\s+định|mệnh\s+đề|câu)|nhận\s+định\s+sau|phát\s+biểu\s+sau|khẳng\s+định\s+sau|mệnh\s+đề\s+sau|câu\s+sau\s+đây)\b/i.test(
+        text
+      );
+    const hasPropMarker = /["“”'«»:]/.test(text);
+    const hasClosing =
+      /\b(?:lựa\s+chọn\s+nào\s+đúng|lựa\s+chọn\s+trên|nhận\s+định\s+trên|phát\s+biểu\s+trên|khẳng\s+định\s+trên|mệnh\s+đề\s+trên|là\s+đúng\s+hay\s+sai|có\s+chính\s+xác\s+không|có\s+đúng\s+không)\b/i.test(
+        text
+      );
+    if (hasIntro && hasPropMarker && hasClosing) return true;
+  }
   return false;
 }
 
@@ -1214,11 +1257,17 @@ async function handlePastedExamText(rawText, andSolve) {
         unifiedWarningPill.classList.remove("hidden");
       }
       if (andSolve) {
-        unifiedParseStatus.textContent = "✓ Đã tự phân vùng Câu hỏi & Đáp án • Bước 2/2: Đang trả lời ngay...";
+        unifiedParseStatus.textContent = it.auto_synthesized_tf
+          ? "✓ Tự nhận diện Đúng/Sai ẩn (A: Đúng / B: Sai) • Bước 2/2: Đang trả lời ngay..."
+          : "✓ Đã tự phân vùng Câu hỏi & Đáp án • Bước 2/2: Đang trả lời ngay...";
         await runSinglePredict();
-        unifiedParseStatus.textContent = "✓ Đã tự phân vùng & trả lời xong! (Dán câu mới vào ô trên để tiếp tục)";
+        unifiedParseStatus.textContent = it.auto_synthesized_tf
+          ? "✓ Đã tự nhận diện Đúng/Sai ẩn & trả lời xong! (Dán câu mới vào ô trên để tiếp tục)"
+          : "✓ Đã tự phân vùng & trả lời xong! (Dán câu mới vào ô trên để tiếp tục)";
       } else {
-        unifiedParseStatus.textContent = "✓ Đã tự phân vùng sạch vào khung Câu hỏi & Phương án bên dưới.";
+        unifiedParseStatus.textContent = it.auto_synthesized_tf
+          ? "✓ Tự nhận diện Đúng/Sai ẩn → Đã điền sẵn A: Đúng / B: Sai."
+          : "✓ Đã tự phân vùng sạch vào khung Câu hỏi & Phương án bên dưới.";
         clearSingleDirty();
       }
     } else {
@@ -1469,10 +1518,12 @@ async function runSinglePredict() {
       mode,
       question_mode: selectedQuestionMode,
     };
-    // CHỐNG DÍNH DỮ LIỆU OCR THÔ CŨ:
-    // Chỉ gửi image_context khi ảnh là sơ đồ/bảng phụ trợ độc lập (total_questions == 0)
-    // VÀ người dùng đang bật checkbox đính kèm ngữ cảnh phụ trợ (KHÔNG gửi lại OCR lỗi của đề đã tách/đã sửa!)
+    // CHỐNG DÍNH DỮ LIỆU OCR THÔ CŨ (Phần 3.3):
+    // Chỉ gửi image_context khi ảnh là sơ đồ/bảng phụ trợ độc lập (total_questions == 0),
+    // người dùng CHƯA sửa tay nội dung câu hỏi/phương án VÀ đang bật checkbox đính kèm ngữ cảnh phụ trợ.
     if (
+      !hasUserEditedSingle &&
+      !isDirty &&
       attachedImageIsSupplementary &&
       attachSupplementaryImgChk.checked &&
       imgCtxVal &&
@@ -1513,8 +1564,9 @@ async function runSinglePredict() {
       <span class="tag-pill tag-router">Router: ${escapeHtml(qTypeLabel)}</span>
       <span class="tag-pill">Margin: ${marginStr}</span>
       <span class="tag-pill">${escapeHtml(data.llm_backend)} • ${escapeHtml(data.mode)}</span>
+      ${data.verification_source ? `<span class="tag-pill tag-ok">${escapeHtml(data.verification_source)}</span>` : ""}
       ${data.used_image_context ? `<span class="tag-pill tag-warn">Kèm ngữ cảnh sơ đồ Ảnh</span>` : ""}
-      ${data.verifier_triggered ? `<span class="tag-pill tag-warn">Kiểm chứng sâu / Cross-Check</span>` : ""}
+      ${data.verifier_triggered && !data.verification_source ? `<span class="tag-pill tag-warn">Kiểm chứng sâu / Cross-Check</span>` : ""}
       ${data.low_confidence_warning ? `<span class="tag-pill tag-warn">Cảnh báo độ tin cậy sát ngưỡng</span>` : ""}
       ${data.keyword_trace_saved ? `<span class="tag-pill tag-ok">Đã lưu vết từ khóa</span>` : ""}
     `;
@@ -1730,6 +1782,7 @@ function renderSingleMultiCardHTML(it) {
           <span class="multi-q-id">${escapeHtml(it.id)}</span>
           <span class="tag-pill tag-router">${escapeHtml(modeLabel)}</span>
           ${statusPill}
+          ${res && res.verification_source ? `<span class="tag-pill tag-ok">${escapeHtml(res.verification_source)}</span>` : ""}
           ${res && res.low_confidence_warning ? `<span class="tag-pill tag-warn">Sát ngưỡng</span>` : ""}
         </div>
         <div class="multi-q-controls">

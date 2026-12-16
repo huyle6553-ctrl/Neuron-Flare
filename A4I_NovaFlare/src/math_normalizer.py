@@ -120,6 +120,32 @@ LATEX_TO_UNICODE: Dict[str, str] = {
     r"\longrightarrow": "⟶",
     r"\mapsto": "↦",
     r"\lim": "lim",
+    r"\min": "min",
+    r"\max": "max",
+    r"\sup": "sup",
+    r"\inf": "inf",
+    r"\log": "log",
+    r"\ln": "ln",
+    r"\lg": "lg",
+    r"\exp": "exp",
+    r"\arcsin": "arcsin",
+    r"\arccos": "arccos",
+    r"\arctan": "arctan",
+    r"\sinh": "sinh",
+    r"\cosh": "cosh",
+    r"\tanh": "tanh",
+    r"\sin": "sin",
+    r"\cos": "cos",
+    r"\tan": "tan",
+    r"\cot": "cot",
+    r"\sec": "sec",
+    r"\csc": "csc",
+    r"\det": "det",
+    r"\gcd": "gcd",
+    r"\arg": "arg",
+    r"\bmod": "mod",
+    r"\pmod": "mod",
+    r"\mod": "mod",
     r"\partial": "∂",
     r"\nabla": "∇",
     r"\iiint": "∭",
@@ -328,7 +354,7 @@ _TEXT_WRAP_CMDS = (
 
 _SPACING_AND_SIZE_RE = re.compile(
     r"\\(?:qquad|quad|displaystyle|textstyle|scriptstyle|scriptscriptstyle|nolimits|limits|"
-    r"left|right|Bigg|bigg|Big|big|!|,|;|:|\s)(?![A-Za-z])"
+    r"left\.?|right\.?|Bigg|bigg|Big|big|!|,|;|:|\s)(?![A-Za-z])"
 )
 
 _SET_LEADER_CHARS = frozenset("∈∉∋∌⊂⊃⊄⊅⊆⊇⊈⊉⊊⊋∪∩∖=≠")
@@ -446,6 +472,8 @@ def _unwrap_text_wrappers(s: str) -> str:
                 if after < len(s) and s[after].isalpha():
                     idx = after
                     continue
+                if cmd == r"\operatorname" and after < len(s) and s[after] == "*":
+                    after += 1
                 inner, end_pos = extract_balanced_braces(s, after)
                 if end_pos > after:
                     s = s[:pos] + inner + s[end_pos:]

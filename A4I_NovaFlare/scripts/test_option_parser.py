@@ -339,8 +339,48 @@ def test_case_12_consecutive_multi_question_no_bleed() -> None:
     print("  [PASS] (12) Đề nhiều câu nối tiếp (Câu 1 + Câu 2 không nuốt chữ lẫn nhau)")
 
 
+def test_case_13_implicit_true_false_and_guardrails() -> None:
+    # Dương tính 1: Xét nhận định đơn lẻ trong ngoặc kép + "Lựa chọn nào đúng?" (KHÔNG có dòng A/B)
+    tf1 = (
+        'Xét nhận định sau: "Mạng Ethernet công nghiệp dùng CSMA/CD đảm bảo tính tất định '
+        'thời gian thực tuyệt đối như TDMA." Lựa chọn nào đúng?'
+    )
+    items1 = parse_questions_from_text(tf1)
+    assert len(items1) == 1, items1
+    assert items1[0]["detected_mode"] == "true_false", items1[0]
+    assert items1[0]["options"] == {"A": "Đúng", "B": "Sai"}, items1[0]
+    assert items1[0].get("auto_synthesized_tf") is True, items1[0]
+
+    # Dương tính 2: Câu hỏi trực tiếp "đúng hay sai" không có A/B
+    tf2 = "Đúng hay sai: Chuẩn RS-485 hỗ trợ truyền tín hiệu vi sai cân bằng trên cặp dây xoắn?"
+    items2 = parse_questions_from_text(tf2)
+    assert len(items2) == 1 and items2[0]["detected_mode"] == "true_false" and items2[0].get("auto_synthesized_tf") is True
+
+    # Dương tính 3: Tiếng Anh True or False không có A/B
+    tf3 = "True or False: Modbus RTU uses CRC-16 for frame error detection."
+    items3 = parse_questions_from_text(tf3)
+    assert len(items3) == 1 and items3[0]["detected_mode"] == "true_false" and items3[0].get("auto_synthesized_tf") is True
+
+    # Âm tính 1 (Anti-False-Positive): Câu tính toán thiếu phương án -> CẤM nhận nhầm Đúng/Sai!
+    neg1 = "Một kênh truyền có băng thông B = 20 kHz, SNR = 20 dB. Tốc độ truyền tối đa là bao nhiêu?"
+    assert parse_questions_from_text(neg1) == [], parse_questions_from_text(neg1)
+
+    # Âm tính 2: Câu chọn nhiều đáp án thiếu phương án -> CẤM nhận nhầm Đúng/Sai!
+    neg2 = "Những giao thức nào sau đây thuộc lớp ứng dụng? (Chọn 2 đáp án)"
+    assert parse_questions_from_text(neg2) == [], parse_questions_from_text(neg2)
+
+    # Âm tính 3: Văn bản còn sót nhãn B., C. -> CẤM nhận nhầm Đúng/Sai!
+    neg3 = "Nhận định sau có đúng không?\nB. RS-485 dùng tín hiệu vi sai\nC. RS-232 truyền điểm-điểm"
+    assert parse_questions_from_text(neg3) == [], parse_questions_from_text(neg3)
+
+    # Âm tính 4: Câu hỏi MCQ mở thông thường thiếu đáp án -> CẤM nhận nhầm Đúng/Sai!
+    neg4 = "Trong mô hình phân cấp nhà máy, thứ tự các cấp mạng là gì?"
+    assert parse_questions_from_text(neg4) == [], parse_questions_from_text(neg4)
+    print("  [PASS] (13) Implicit True/False Auto-Detection (3 dương tính + 4 hàng rào âm tính)")
+
+
 def run_all() -> None:
-    print("=== KIỂM CHỨNG UNIVERSAL OPTION DETECTOR & SORTER (12 TRƯỜNG HỢP) ===")
+    print("=== KIỂM CHỨNG UNIVERSAL OPTION DETECTOR & SORTER (12 + IMPLICIT T/F TRƯỜNG HỢP) ===")
     test_case_01_markdown_and_variant_labels()
     test_case_02_double_labels_from_radio()
     test_case_03_bare_badges_no_dot()
@@ -353,7 +393,8 @@ def run_all() -> None:
     test_case_10_grid_2x2_N_order_sorted_ABCD()
     test_case_11_inline_single_row()
     test_case_12_consecutive_multi_question_no_bleed()
-    print("=== ALL 12/12 UNIVERSAL OPTION PARSER CASES PASSED 100%! ===")
+    test_case_13_implicit_true_false_and_guardrails()
+    print("=== ALL 13/13 UNIVERSAL OPTION PARSER + IMPLICIT T/F CASES PASSED 100%! ===")
 
 
 if __name__ == "__main__":

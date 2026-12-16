@@ -440,8 +440,8 @@ async def parse_edited_text(req: ParseTextRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Nội dung văn bản không được để trống.")
 
     try:
+        items = await asyncio.to_thread(parse_questions_from_text, raw_in)
         cleaned = await asyncio.to_thread(normalize_math_and_ocr_text, raw_in)
-        items = await asyncio.to_thread(parse_questions_from_text, cleaned)
         return {
             "source_type": "edited_text",
             "total_questions": len(items),
@@ -544,6 +544,7 @@ def submit_feedback(req: FeedbackRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/predict")
+@app.post("/api/solve")
 def predict_single(req: PredictRequest) -> Dict[str, Any]:
     if service.retriever is None or service.llm_engine is None:
         service.initialize()
@@ -649,6 +650,7 @@ def predict_single(req: PredictRequest) -> Dict[str, Any]:
         "confidence_margin": pred.get("confidence_margin"),
         "verifier_triggered": pred.get("verifier_triggered", False),
         "numeric_aligned": bool(pred.get("numeric_aligned", False)),
+        "verification_source": pred.get("verification_source"),
         "exact_k": pred.get("exact_k"),
         "keyword_trace_saved": bool(trace_info.get("saved", False)),
         "retrieval_confidence": round(top_rerank, 4),
@@ -777,6 +779,8 @@ def predict_batch(req: BatchPredictRequest) -> Dict[str, Any]:
                 "option_scores": pred.get("option_scores", {}),
                 "reasoning": reason,
                 "question_type": pred.get("question_type"),
+                "numeric_aligned": bool(pred.get("numeric_aligned", False)),
+                "verification_source": pred.get("verification_source"),
                 "latency_sec": per_q_sec,
             }
             if item.answer:

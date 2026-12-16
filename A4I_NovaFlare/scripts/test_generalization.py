@@ -170,6 +170,71 @@ f_cut
     assert xor_res is not None and xor_res["final_value"] == float(0b101101 ^ 0b110011)
     assert safe_exec_math_script("import os\nos.system('dir')") is None
     assert safe_exec_math_script("open('/etc/passwd').read()") is None
+    assert safe_exec_math_script("x = 0\nwhile True:\n    x += 1\nprint(x)") is None
+
+    # LaTeX math functions & `{,}` cleanup (Part 1.2)
+    raw_ltx = r"\(\min(C_{\text{Nyq}}, \max(0, B \cdot \log_2(1 + \text{SNR}))) = 0{,}0075 + \ln(e) + \sin(0) + \cos(0)\)"
+    clean_ltx = normalize_math_text(raw_ltx)
+    assert "\\" not in clean_ltx and "{,}" not in clean_ltx and "0,0075" in clean_ltx, clean_ltx
+    assert "min(" in clean_ltx and "max(" in clean_ltx and "log_2" in clean_ltx and "ln(" in clean_ltx and "sin(" in clean_ltx and "cos(" in clean_ltx, clean_ltx
+
+    # 2 simultaneous physical limits (min before overhead) + Vietnamese thousands `45.000 bit/s`
+    script_limits = """```python
+import math
+B = 10e3
+M = 16
+snr_lin = 63
+c_nyq = 2 * B * math.log2(M)
+c_sha = B * math.log2(1 + snr_lin)
+r_raw = min(c_nyq, c_sha)
+r_eff = r_raw * (1 - 0.25)
+print(r_eff)
+```"""
+    res_lim = safe_exec_math_script(script_limits, timeout_sec=0.5)
+    assert res_lim is not None and res_lim["printed_values"] == [45000.0], res_lim
+    opts_lim = {
+        "A": "80.000 bit/s",
+        "B": "45.000 bit/s",
+        "C": "60.000 bit/s",
+        "D": "30.000 bit/s",
+    }
+    aligned_lim = align_answer_with_options_numerically(res_lim["printed_values"], opts_lim, computed_text=res_lim["stdout"], rel_tol=0.015)
+    assert aligned_lim is not None and aligned_lim[0] == "B", aligned_lim
+
+    # Modulo-2 CRC / XOR bounded loop + discrete binary token alignment
+    script_crc = """```python
+data = int("110101", 2) << 3
+poly = int("1011", 2)
+rem = data
+while rem.bit_length() >= poly.bit_length():
+    rem ^= poly << (rem.bit_length() - poly.bit_length())
+fcs = format(rem, "03b")
+print("110101" + fcs)
+```"""
+    res_crc = safe_exec_math_script(script_crc, timeout_sec=0.5)
+    assert res_crc is not None and res_crc["printed_strings"], res_crc
+    crc_bin = res_crc["printed_strings"][0]
+    opts_crc = {"A": "110101000", "B": "110101111", "C": crc_bin, "D": "110101101"}
+    if len(set(opts_crc.values())) < 4:
+        opts_crc = {"A": "100101000", "B": "100101111", "C": crc_bin, "D": "100101101"}
+    aligned_crc = align_answer_with_options_numerically(
+        res_crc["printed_values"], opts_crc, computed_text=res_crc["stdout"], computed_tokens=res_crc["printed_strings"], rel_tol=0.015
+    )
+    assert aligned_crc is not None and aligned_crc[0] == "C", aligned_crc
+
+    # Decimal magnitude distinction (`0,0075` vs `0,0750` & `98,52%` vs `0,9852%`)
+    opts_sw_gbn = {
+        "A": "a = 0,0075; U_SW ≈ 98,52%; U_GBN = 100%",
+        "B": "a = 0,0750; U_SW ≈ 98,52%; U_GBN = 100%",
+        "C": "a = 0,0075; U_SW ≈ 0,9852%; U_GBN = 100%",
+        "D": "a = 0,0075; U_SW ≈ 86,96%; U_GBN = 100%",
+    }
+    aligned_sw = align_answer_with_options_numerically([0.0075, 0.98522, 1.0], opts_sw_gbn, rel_tol=0.015)
+    assert aligned_sw is not None and aligned_sw[0] == "A", aligned_sw
+
+    # Router priority: SNR ("nhiễu") + 2 numeric values MUST route to CALCULATION_FORMULA (not TROUBLESHOOT!)
+    q_snr = "Một kênh có băng thông B = 10 kHz, điều chế M = 16 mức, tỉ số tín hiệu trên nhiễu SNR = 18 dB và overhead 25%. Tốc độ hữu ích tối đa là bao nhiêu?"
+    assert classify_question_type(q_snr, opts_lim)[0] == "CALCULATION_FORMULA"
 
     # Deterministic Numeric Alignment across SI units (Hz vs kHz, < 1% tolerance)
     opts_rc = {
@@ -207,8 +272,8 @@ f_cut
         "C": {"prob": 0.28, "margin": -0.8},
         "D": {"prob": 0.10, "margin": -2.1},
     }
-    synced = _sync_option_scores(broken_probe, final_answer="A", mode="single_choice", min_winner_prob=0.92)
-    assert synced["A"]["prob"] >= 0.90 and synced["A"]["prob"] > synced["B"]["prob"]
+    synced = _sync_option_scores(broken_probe, final_answer="A", mode="single_choice", force_winner_prob=0.99)
+    assert abs(synced["A"]["prob"] - 0.99) < 0.002 and synced["A"]["prob"] > synced["B"]["prob"]
     assert synced["A"]["margin"] > 0 and abs(sum(v["prob"] for v in synced.values()) - 1.0) < 0.01
 
     mc_raw = {

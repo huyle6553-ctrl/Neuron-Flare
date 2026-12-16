@@ -61,6 +61,7 @@ from src.rag_innovations import (  # noqa: E402
     detect_question_mode,
     extract_exact_k,
     get_router_hint,
+    requires_deterministic_python_calc,
     safe_eval_math_expression,
     safe_exec_math_script,
 )
@@ -271,12 +272,15 @@ def _sync_option_scores(
     mode: str = "single_choice",
     selected_options: Optional[List[str]] = None,
     min_winner_prob: float = 0.78,
+    force_winner_prob: Optional[float] = None,
 ) -> Dict[str, Dict[str, float]]:
     """
-    Tầng 4.4 — Đồng bộ tuyệt đối mảng xác suất `option_scores` với đáp án cuối cùng:
+    Tầng 4.4 / Phần 3.2 — Đồng bộ tuyệt đối mảng xác suất `option_scores` với đáp án cuối cùng:
       - Cấm tuyệt đối tình trạng ô xanh chốt A nhưng thanh điểm ghi `A = 0%, B = 62%`.
       - Với `single_choice` / `true_false`: bảo đảm `opt_scores[final_answer]["prob"]` luôn là
         xác suất cao nhất duy nhất (tổng = 1.000, margin dương cho đáp án thắng).
+      - Khi chốt bằng Python Sandbox / Numeric Alignment (`force_winner_prob=0.99`),
+        cập nhật xác suất phương án khớp số học thành `99%` và phân bổ phần dư `1%` đều cho các phương án khác.
       - Với `multi_choice`: bảo đảm mọi phương án trong `selected_options` có `prob >= 0.55` & `margin > 0`,
         và mọi phương án bị loại có `prob <= 0.45` & `margin <= 0`.
     """
@@ -317,15 +321,20 @@ def _sync_option_scores(
     best_other_p = max((synced[k]["prob"] for k in other_keys), default=0.0)
     win_p = synced[win]["prob"]
 
-    if win_p <= best_other_p + 0.02 or win_p < 0.51:
-        target_p = max(min(min_winner_prob, 0.96), 0.65)
-        rem_mass = max(1.0 - target_p, 0.01)
+    need_rebalance = (
+        force_winner_prob is not None
+        or win_p <= best_other_p + 0.02
+        or win_p < 0.51
+    )
+    if need_rebalance:
+        raw_target = force_winner_prob if force_winner_prob is not None else min_winner_prob
+        target_p = max(min(float(raw_target), 0.99), 0.65)
+        rem_mass = max(1.0 - target_p, 0.005)
         other_sum = sum(max(synced[k]["prob"], 0.005) for k in other_keys)
         new_probs: Dict[str, float] = {win: target_p}
         for k in other_keys:
             w = max(synced[k]["prob"], 0.005) / (other_sum or 1.0)
             new_probs[k] = rem_mass * w
-        # Chuẩn hóa lại tổng đúng 1.0000 và tính lại margin log-odds nhất quán
         tot = sum(new_probs.values()) or 1.0
         for k in valid_keys:
             new_probs[k] /= tot
@@ -341,7 +350,6 @@ def _sync_option_scores(
             else:
                 synced[k]["margin"] = round(math.log(pk / p_win_c), 3)
     else:
-        # Đã đồng bộ sẵn nhưng vẫn đảm bảo margin của winner dương
         if synced[win]["margin"] <= 0.0:
             p_win_c = max(min(win_p, 0.9995), 0.0005)
             p_2nd_c = max(min(best_other_p, 0.9995), 0.0005)
@@ -556,75 +564,191 @@ class QwenLLMEngine:
             self._cache_letter_tokens(self.verifier_llm)
             self._cache_yn_tokens(self.verifier_llm)
 
+    def _build_python_calc_messages(
+        self,
+        question: str,
+        options: Dict[str, str],
+        contexts: Optional[List[Union[str, Dict[str, Any]]]] = None,
+    ) -> List[Dict[str, str]]:
+        """
+        Phần 2.2.1 — Prompt sinh code Python tinh gọn (4–12 dòng, `math` chuẩn, Top-2 ngữ cảnh):
+          1. Đồng nhất đơn vị SI trước khi tính.
+          2. Kiểm tra đủ mọi ràng buộc vật lý đồng thời (`min`/`max`) TRƯỚC khi trừ overhead/tỉ lệ.
+          3. Thực thi trực tiếp phép toán rời rạc/nhị phân (XOR/CRC, bit-stuffing, parity, đổi hệ cơ số).
+          4. Chỉ `print(...)` đúng các giá trị kết quả cuối cần đối chiếu với phương án A/B/C/D.
+        """
+        ctx_block = ""
+        if contexts:
+            ctx_joined = self._format_joined_context(list(contexts[:2]), reserve_tokens=720)
+            ctx_block = f"CÔNG THỨC / TÀI LIỆU THAM KHẢO (TOP-2):\n{ctx_joined}\n\n"
+        opt_units_hint = ""
+        if options:
+            opt_preview = " | ".join(f"{k}: {v}" for k, v in sorted(options.items()) if v)
+            opt_units_hint = (
+                f"\nCÁC PHƯƠNG ÁN (tham khảo định dạng & đơn vị đầu ra cần in):\n{opt_preview}"
+            )
+        sys_msg = (
+            "Bạn là bộ sinh mã Python tính toán kỹ thuật tất định. "
+            "CHỈ xuất đúng 1 khối ```python ... ``` gọn gàng (4–14 dòng, chỉ dùng thư viện chuẩn `math` và toán tử cơ bản), "
+            "KHÔNG viết lời giải thích ngoài khối code.\n"
+            "Tuân thủ 4 nguyên tắc bắt buộc:\n"
+            "1) ĐỒNG NHẤT ĐƠN VỊ SI TRƯỚC KHI TÍNH: kHz=*1e3, MHz=*1e6, kbit/s=*1e3, Mbit/s=*1e6, km=*1e3, ms=*1e-3, μs=*1e-6, dB -> 10**(dB/10) (nếu đề cho sẵn tỉ số tuyến tính thì dùng trực tiếp), % -> /100. Khi đổi thời gian: giây -> ngày CHIA 86400, giây -> năm CHIA 31536000 (hoặc in thẳng giá trị SI kèm đơn vị chuẩn như `print(f'{T:.6g} s')`).\n"
+            "2) ĐỌC ĐÚNG TỪNG CÔNG THỨC TRONG TÀI LIỆU & ĐỦ MỌI RÀNG BUỘC VẬT LÝ: dòng đầu ghi chú ngắn `#` công thức trích từ tài liệu, dùng `math.log2(...)` trực tiếp (không nhẩm tắt). Nếu đề cho nhiều dữ kiện giới hạn song song (VD vừa có số mức điều chế M vừa có tỉ số S/N, hoặc nhiều giới hạn vật lý khác), PHẢI sử dụng ĐẦY ĐỦ MỌI BIẾN DỮ KIỆN trong đúng từng công thức riêng biệt rồi lấy `min`/`max` TRƯỚC khi trừ overhead/tiêu đề.\n"
+            "3) PHÉP TOÁN RỜI RẠC/NHỊ PHÂN: với chia đa thức modulo-2 (XOR/CRC), bit-stuffing, parity, đổi Hex/Bin/Dec hãy tính trực tiếp bằng toán tử Python (`^`, `<<`, `>>`, `bin`, `hex`, `int(..., 2)`). CHỈ tính đúng phần đề bài hỏi, KHÔNG tự ý nối thêm cờ mở/đóng hay tiền tố/hậu tố ngoài đề, bảo đảm khớp đúng định dạng/độ dài các phương án.\n"
+            "4) Dòng cuối dùng `print(...)` để in CHỈ các giá trị số/chuỗi kết quả cuối cùng cần tìm (KHÔNG in chữ cái A/B/C/D, KHÔNG in dữ kiện đầu vào trung gian)."
+        )
+        return [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": f"{ctx_block}ĐỀ BÀI:\n{question.strip()}{opt_units_hint}"},
+        ]
+
+    @staticmethod
+    def _package_sandbox_result(raw_code: str) -> Dict[str, Any]:
+        """Thực thi mã sinh ra trong Safe Python Math Sandbox và đóng gói kết quả chuẩn hóa."""
+        exec_res = safe_exec_math_script(raw_code, timeout_sec=0.5)
+        if exec_res:
+            p_vals: List[float] = list(exec_res.get("printed_values") or [])
+            p_toks: List[str] = list(exec_res.get("printed_strings") or [])
+            vars_map: Dict[str, float] = dict(exec_res.get("vars") or {})
+            stdout_str = str(exec_res.get("stdout") or "").strip()
+            all_vals: List[float] = list(exec_res.get("results") or [])
+
+            # Ưu tiên tuyệt đối giá trị được `print(...)` ra làm đầu ra đối chiếu!
+            # Nếu script có gọi `print(...)` nhưng không in số nào (VD in chữ cái "B") -> KHÔNG rò rỉ hằng số đầu vào từ `vars_map`!
+            if p_vals:
+                key_vals = p_vals
+            elif stdout_str:
+                key_vals = []
+            elif exec_res.get("final_value") is not None:
+                key_vals = [float(exec_res["final_value"])]
+            else:
+                key_vals = all_vals[-1:]
+
+            if stdout_str:
+                summary = stdout_str.replace("\n", "; ")
+            elif vars_map:
+                summary = ", ".join(f"{k}={v:.6g}" for k, v in list(vars_map.items())[-4:])
+            elif p_toks:
+                summary = ", ".join(p_toks[:3])
+            else:
+                summary = ", ".join(f"{v:.6g}" for v in key_vals[-3:])
+
+            last_v = exec_res.get("final_value")
+            sci_hint = f" (khoa học: {last_v:.4e})" if (last_v is not None and (abs(last_v) >= 1e5 or (0 < abs(last_v) < 1e-3))) else ""
+            note = (
+                f"[KẾT QUẢ PYTHON SANDBOX CHÍNH XÁC]: {summary}{sci_hint}."
+            )
+            return {
+                "ok": True,
+                "note": note,
+                "values": key_vals,
+                "tokens": p_toks,
+                "stdout": stdout_str,
+                "summary": summary,
+                "script": str(exec_res.get("script") or ""),
+                "vars": vars_map,
+                "unused_inputs": list(exec_res.get("unused_inputs") or []),
+            }
+
+        # Fallback 1 dòng nếu model trả đúng 1 biểu thức ngắn
+        first_line = ""
+        for ln in (raw_code or "").splitlines():
+            s = ln.strip("` ")
+            if s and not s.startswith("#") and not s.lower().startswith("python"):
+                first_line = s
+                break
+        val = safe_eval_math_expression(first_line)
+        if val is not None:
+            summary = f"{first_line} = {val:.6g}"
+            note = f"[KẾT QUẢ PYTHON SANDBOX CHÍNH XÁC]: {summary}."
+            return {
+                "ok": True,
+                "note": note,
+                "values": [val],
+                "tokens": [],
+                "stdout": f"{val:.6g}",
+                "summary": summary,
+                "script": first_line,
+                "vars": {},
+                "unused_inputs": [],
+            }
+        return {"ok": False, "note": None, "values": [], "tokens": [], "stdout": "", "summary": "", "script": "", "vars": {}, "unused_inputs": []}
+
     def _run_safe_python_math_eval_llama(
         self,
         question: str,
         options: Dict[str, str],
         contexts: Optional[List[Union[str, Dict[str, Any]]]] = None,
-    ) -> Tuple[Optional[str], List[float]]:
-        """
-        Tầng 4.2 — RAG-Grounded Safe Python Math Sandbox (+0.000B, timeout 0.5s):
-        Cung cấp Top-2 ngữ cảnh công thức sách + đề bài cho Qwen3-4B sinh 2–8 dòng biểu thức
-        Python toán học thuần (quy đổi đơn vị SI, kiểm tra đồng thời các giới hạn vật lý `min`/`max`,
-        bitwise/XOR), sau đó thực thi trong sandbox AST cô lập `safe_exec_math_script`.
-        """
+    ) -> Dict[str, Any]:
+        """Phần 2.2 — Sinh & thực thi mã Python toán học tất định trên llama.cpp (`max_tokens=280`, `temperature=0.0`), kèm tự sửa 1 lượt nếu phát hiện biến dữ kiện bị bỏ quên."""
         try:
-            ctx_block = ""
-            if contexts:
-                ctx_joined = self._format_joined_context(list(contexts[:2]), reserve_tokens=720)
-                ctx_block = f"CÔNG THỨC / TÀI LIỆU THAM KHẢO:\n{ctx_joined}\n\n"
-            opt_units_hint = ""
-            if options:
-                opt_preview = " | ".join(f"{k}: {v}" for k, v in sorted(options.items()) if v)
-                opt_units_hint = f"\nCÁC PHƯƠNG ÁN (để biết đúng đơn vị đầu ra cần đổi sang, VD giây/ngày/năm/kHz/ms/%):\n{opt_preview}"
+            messages = self._build_python_calc_messages(question, options, contexts=contexts)
             resp = self.llm.create_chat_completion(
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Dựa đúng vào công thức trong tài liệu tham khảo và dữ kiện đề bài, viết 2–8 dòng Python toán học thuần "
-                            "để tính chính xác các đại lượng số cần tìm.\n"
-                            "Quy tắc: 1) Đổi mọi đại lượng về đơn vị SI chuẩn trước khi tính, rồi đổi kết quả cuối sang đúng đơn vị trong các phương án. "
-                            "2) Nếu đề có nhiều giới hạn vật lý đồng thời, lấy min/max đúng bản chất trước khi trừ overhead/tỉ lệ. "
-                            "3) Chỉ dùng số, biến, +, -, *, /, **, ^, min, max, math.sqrt, math.log2, math.log10, math.ceil, math.floor. "
-                            "4) KHÔNG import, KHÔNG giải thích, dòng cuối là kết quả cần đối chiếu."
-                        ),
-                    },
-                    {"role": "user", "content": f"{ctx_block}ĐỀ BÀI:\n{question.strip()}{opt_units_hint}"},
-                ],
+                messages=messages,
                 temperature=0.0,
-                max_tokens=150,
+                top_p=1.0,
+                max_tokens=280,
             )
             raw_code = (resp["choices"][0]["message"]["content"] or "").strip()
-            exec_res = safe_exec_math_script(raw_code, timeout_sec=0.5)
-            if exec_res and exec_res.get("results"):
-                vals = exec_res["results"]
-                vars_map = exec_res.get("vars", {})
-                if vars_map:
-                    summary = ", ".join(f"{k}={v:.6g}" for k, v in list(vars_map.items())[-4:])
-                else:
-                    summary = ", ".join(f"{v:.6g}" for v in vals[-3:])
-                last_v = exec_res["final_value"]
-                sci_hint = f" (khoa học: {last_v:.4e})" if last_v is not None else ""
-                note = (
-                    f"[KẾT QUẢ TÍNH TOÁN SANDBOX PYTHON (CHÍNH XÁC)]: {summary}{sci_hint}. "
-                    "Hãy đối chiếu trực tiếp con số trên (kể cả quy đổi đơn vị k/M/G/m/μ/%) với các phương án A/B/C/D."
+            pkg = self._package_sandbox_result(raw_code)
+            # Tự kiểm tra tĩnh AST: nếu có biến dữ kiện đầu vào đã khai báo nhưng CHƯA DÙNG -> nhắc sửa đúng 1 lượt!
+            if pkg.get("ok") and pkg.get("unused_inputs"):
+                unused_str = ", ".join(pkg["unused_inputs"])
+                repair_msgs = messages + [
+                    {"role": "assistant", "content": raw_code},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Phát hiện lỗi logic: các biến dữ kiện ({unused_str}) đã khai báo nhưng CHƯA ĐƯỢC SỬ DỤNG "
+                            "trong bất kỳ công thức nào! Hãy kiểm tra lại từng công thức trong tài liệu tham khảo phía trên, "
+                            "tính đầy đủ từng nhánh ràng buộc vật lý riêng biệt (không gộp nhầm công thức), dùng đủ mọi dữ kiện "
+                            "rồi lấy min/max nếu cần và chỉ xuất lại 1 khối ```python ... ``` sạch in kết quả cuối bằng print(...)."
+                        ),
+                    },
+                ]
+                resp2 = self.llm.create_chat_completion(
+                    messages=repair_msgs,
+                    temperature=0.0,
+                    top_p=1.0,
+                    max_tokens=280,
                 )
-                # Lấy các giá trị cuối đại diện cho đáp số
-                key_vals = list(vars_map.values())[-2:] if len(vars_map) >= 2 else vals[-2:]
-                return note, key_vals
-            # Fallback 1 dòng nếu model trả đúng 1 biểu thức ngắn
-            first_line = raw_code.splitlines()[0].strip("` ") if raw_code else ""
-            val = safe_eval_math_expression(first_line)
-            if val is not None:
-                note = (
-                    f"[KẾT QUẢ TÍNH TOÁN SANDBOX PYTHON]: Biểu thức `{first_line}` = {val:.6g} "
-                    f"(khoa học: {val:.4e}). Đối chiếu trực tiếp với A/B/C/D."
-                )
-                return note, [val]
+                raw_code2 = (resp2["choices"][0]["message"]["content"] or "").strip()
+                pkg2 = self._package_sandbox_result(raw_code2)
+                if pkg2.get("ok") and not pkg2.get("unused_inputs"):
+                    return pkg2
+            return pkg
         except Exception:
-            pass
-        return None, []
+            return {"ok": False, "note": None, "values": [], "tokens": [], "stdout": "", "summary": "", "script": "", "vars": {}, "unused_inputs": []}
+
+    def _run_safe_python_math_eval_vllm(
+        self,
+        question: str,
+        options: Dict[str, str],
+        contexts: Optional[List[Union[str, Dict[str, Any]]]] = None,
+    ) -> Dict[str, Any]:
+        """Phần 2.2 — Sinh & thực thi mã Python toán học tất định trên vLLM BF16 (`max_tokens=280`, `temperature=0.0`), kèm tự sửa 1 lượt nếu phát hiện biến dữ kiện bị bỏ quên."""
+        try:
+            msgs = self._build_python_calc_messages(question, options, contexts=contexts)
+            prompt = self._vllm_format_messages(msgs[0]["content"], msgs[1]["content"])
+            sp = self._vllm_make_sampling_params(max_tokens=280)
+            ro = self.vllm_engine.generate([prompt], sp, use_tqdm=False)[0]
+            raw_code = (ro.outputs[0].text or "").strip()
+            pkg = self._package_sandbox_result(raw_code)
+            if pkg.get("ok") and pkg.get("unused_inputs"):
+                unused_str = ", ".join(pkg["unused_inputs"])
+                repair_user = (
+                    f"{msgs[1]['content']}\n\nMÃ TRƯỚC ĐÓ BỊ LỖI BỎ QUÊN BIẾN ({unused_str}):\n{raw_code}\n\n"
+                    f"Hãy kiểm tra lại đúng từng công thức trong tài liệu tham khảo, sử dụng đầy đủ biến ({unused_str}) "
+                    "trong đúng công thức riêng biệt rồi lấy min/max nếu có nhiều giới hạn và chỉ xuất lại 1 khối ```python ... ```."
+                )
+                prompt2 = self._vllm_format_messages(msgs[0]["content"], repair_user)
+                ro2 = self.vllm_engine.generate([prompt2], sp, use_tqdm=False)[0]
+                pkg2 = self._package_sandbox_result((ro2.outputs[0].text or "").strip())
+                if pkg2.get("ok") and not pkg2.get("unused_inputs"):
+                    return pkg2
+            return pkg
+        except Exception:
+            return {"ok": False, "note": None, "values": [], "tokens": [], "stdout": "", "summary": "", "script": "", "vars": {}, "unused_inputs": []}
 
     def _compile_gbnf_safe(self, gbnf_str: str) -> Optional[Any]:
         try:
@@ -1200,10 +1324,10 @@ class QwenLLMEngine:
           - Yêu cầu kiểm tra mọi ràng buộc vật lý/điều kiện biên (min/max trước khi trừ overhead),
             quy đổi đơn vị SI đồng nhất và kết thúc bằng dòng chuẩn `KET_QUA: <giá trị số> | DAP_AN: <A/B/C/D>`.
         """
-        top2_ctx: List[Union[str, Dict[str, Any]]] = list(contexts[:2])
+        top3_ctx: List[Union[str, Dict[str, Any]]] = list(contexts[:3])
         if sandbox_note:
-            top2_ctx = [sandbox_note] + top2_ctx
-        joined_context = self._format_joined_context(top2_ctx, reserve_tokens=560)
+            top3_ctx = [sandbox_note] + top3_ctx
+        joined_context = self._format_joined_context(top3_ctx, reserve_tokens=560)
         calc_block = compute_formula_verification_hint(question, options)
         option_lines = "\n".join(f"{k}. {options.get(k, '').strip()}" for k in LETTERS if options.get(k))
         user_prompt = (
@@ -1385,58 +1509,137 @@ class QwenLLMEngine:
         norm_mode = mode.strip().lower()
         n = len(items)
 
-        # Bước 1: 1-token logprob probe song song
-        probe_prompts = [
-            self._vllm_format_messages(
-                SYSTEM_PROMPT_FAST,
-                self._build_user_prompt(q, opts, ctxs, fast_mode=True),
-            )
-            for q, opts, ctxs in items
-        ]
-        probe_sp = self._vllm_make_sampling_params(max_tokens=1, choice_only=True, logprobs=8)
-        probe_outputs = self.vllm_engine.generate(probe_prompts, probe_sp, use_tqdm=False)
-
-        probes = [self._vllm_extract_letter_probs(ro) for ro in probe_outputs]
-
-        if norm_mode == "fast":
-            return [
-                {
-                    "reasoning": "Chế độ suy luận siêu tốc vLLM (1-token trực tiếp từ ngữ cảnh).",
-                    "answer": ans,
-                    "confidence_margin": margin,
-                    "verifier_triggered": False,
-                }
-                for ans, _, margin in probes
-            ]
-
-        # Phân loại dạng câu hỏi (Question-Type Router): riêng câu phủ định/loại trừ nâng ngưỡng an toàn
+        # Phân loại dạng câu hỏi (Question-Type Router) & khóa cứng nhánh tính toán tất định (Phần 2.1)
         q_types = [
             classify_question_type(q, opts)[0] if self.enable_question_router else "FACTUAL_SPEC"
             for q, opts, _ in items
         ]
+        calc_lock_indices = {
+            i
+            for i, (q, opts, _) in enumerate(items)
+            if requires_deterministic_python_calc(q, opts, q_type=q_types[i])
+        }
 
-        # Xác định các câu cần chạy CoT
+        # Thực thi Safe Python Math Sandbox + Deterministic Numeric Alignment cho mọi câu tính toán
+        # (BẤT KỂ chế độ `fast`, `adaptive` hay `accurate`!)
+        sandbox_locked_map: Dict[int, Dict[str, Any]] = {}
+        sandbox_notes_map: Dict[int, Dict[str, Any]] = {}
+        for i in sorted(calc_lock_indices):
+            q, opts, ctxs = items[i]
+            sb = self._run_safe_python_math_eval_vllm(q, opts, contexts=ctxs)
+            sandbox_notes_map[i] = sb
+            align_hit = (
+                align_answer_with_options_numerically(
+                    computed_values=sb["values"],
+                    options=opts,
+                    computed_text=sb["stdout"],
+                    rel_tol=0.015,
+                    computed_tokens=sb["tokens"],
+                )
+                if sb.get("ok")
+                else None
+            )
+            if align_hit is not None:
+                win_l, align_note = align_hit
+                synced_sb = _sync_option_scores(
+                    {k: {"prob": 0.25, "margin": 0.0} for k in LETTERS},
+                    final_answer=win_l,
+                    keys=LETTERS,
+                    mode="single_choice",
+                    force_winner_prob=0.99,
+                )
+                reason_str = _trim_to_max_words(
+                    f"Tính toán tất định Python Sandbox: {sb['summary']}. {align_note}",
+                    max_words=75,
+                )
+                sandbox_locked_map[i] = {
+                    "reasoning": reason_str,
+                    "answer": win_l,
+                    "predicted_answer": win_l,
+                    "question_mode": "single_choice",
+                    "selected_options": [win_l],
+                    "option_scores": synced_sb,
+                    "low_confidence_warning": False,
+                    "question_type": q_types[i],
+                    "confidence_margin": synced_sb[win_l]["margin"],
+                    "verifier_triggered": False,
+                    "numeric_aligned": True,
+                    "verification_source": "Python Sandbox • Verified",
+                }
+
+        # Bước 1: 1-token logprob probe song song cho các câu chưa bị chốt cứng bởi Python Sandbox
+        non_locked = [i for i in range(n) if i not in sandbox_locked_map]
+        probes: Dict[int, Tuple[str, Dict[str, float], float]] = {}
+        if non_locked:
+            probe_prompts = [
+                self._vllm_format_messages(
+                    SYSTEM_PROMPT_FAST,
+                    self._build_user_prompt(items[i][0], items[i][1], items[i][2], fast_mode=True),
+                )
+                for i in non_locked
+            ]
+            probe_sp = self._vllm_make_sampling_params(max_tokens=1, choice_only=True, logprobs=8)
+            probe_outputs = self.vllm_engine.generate(probe_prompts, probe_sp, use_tqdm=False)
+            for i, ro in zip(non_locked, probe_outputs):
+                probes[i] = self._vllm_extract_letter_probs(ro)
+
+        if norm_mode == "fast" and not (calc_lock_indices - set(sandbox_locked_map.keys())):
+            out_fast: List[Dict[str, Any]] = []
+            for i in range(n):
+                if i in sandbox_locked_map:
+                    out_fast.append(sandbox_locked_map[i])
+                else:
+                    ans, p_probs, margin = probes[i]
+                    opt_scores = _sync_option_scores(
+                        {
+                            k: {"prob": round(float(p_probs.get(k, 0.0)), 4), "margin": round(margin if k == ans else -margin, 3)}
+                            for k in LETTERS
+                        },
+                        final_answer=ans,
+                        keys=LETTERS,
+                    )
+                    out_fast.append(
+                        {
+                            "reasoning": "Chế độ suy luận siêu tốc vLLM (1-token trực tiếp từ ngữ cảnh).",
+                            "answer": ans,
+                            "predicted_answer": ans,
+                            "question_mode": "single_choice",
+                            "selected_options": [ans],
+                            "option_scores": opt_scores,
+                            "low_confidence_warning": False,
+                            "question_type": q_types[i],
+                            "confidence_margin": margin,
+                            "verifier_triggered": False,
+                            "numeric_aligned": False,
+                        }
+                    )
+            return out_fast
+
+        # Xác định các câu cần chạy CoT (mọi câu tính toán chưa chốt được bằng sandbox đều BẮT BUỘC chạy CoT fallback!)
         cot_indices = []
-        for i in range(n):
+        for i in non_locked:
             eff_thresh = (
                 self.confidence_margin_threshold + 3.0
                 if q_types[i] == "NEGATIVE_ELIMINATION"
                 else self.confidence_margin_threshold
             )
-            if norm_mode == "accurate" or probes[i][2] < eff_thresh:
+            if i in calc_lock_indices or norm_mode == "accurate" or probes[i][2] < eff_thresh:
                 cot_indices.append(i)
 
         cot_results: Dict[int, Dict[str, str]] = {}
         if cot_indices:
-            cot_prompts = [
-                self._vllm_format_messages(
-                    SYSTEM_PROMPT_ACCURATE,
-                    self._build_user_prompt(
-                        items[i][0], items[i][1], items[i][2], fast_mode=False
-                    ),
+            cot_prompts = []
+            for i in cot_indices:
+                ctxs_i = list(items[i][2])
+                sb_i = sandbox_notes_map.get(i)
+                if sb_i and sb_i.get("note"):
+                    ctxs_i = [sb_i["note"]] + ctxs_i[:2]
+                cot_prompts.append(
+                    self._vllm_format_messages(
+                        SYSTEM_PROMPT_ACCURATE,
+                        self._build_user_prompt(items[i][0], items[i][1], ctxs_i, fast_mode=False),
+                    )
                 )
-                for i in cot_indices
-            ]
             cot_sp = self._vllm_make_sampling_params(
                 max_tokens=self.max_tokens, json_schema=MCQ_JSON_SCHEMA
             )
@@ -1448,7 +1651,8 @@ class QwenLLMEngine:
         uncertain_indices = [
             i
             for i in cot_indices
-            if self.enable_option_shuffle
+            if i not in calc_lock_indices
+            and self.enable_option_shuffle
             and (
                 probes[i][2] < self.confidence_margin_threshold
                 or cot_results[i]["answer"] != probes[i][0]
@@ -1457,9 +1661,9 @@ class QwenLLMEngine:
 
         debiased_map: Dict[int, Tuple[str, Dict[str, float]]] = {}
         if uncertain_indices:
+            probe_sp = self._vllm_make_sampling_params(max_tokens=1, choice_only=True, logprobs=8)
             shuf_prompts: List[str] = []
             shuf_meta: List[Tuple[int, Dict[str, str]]] = []
-            # Chỉ cần gửi thêm 3 phép hoán vị còn lại (phép 0 đã có sẵn ở Bước 1!)
             for idx in uncertain_indices:
                 q, opts, ctxs = items[idx]
                 for perm in CYCLIC_PERMUTATIONS[1:]:
@@ -1487,6 +1691,9 @@ class QwenLLMEngine:
 
         final_outputs: List[Dict[str, Any]] = []
         for i in range(n):
+            if i in sandbox_locked_map:
+                final_outputs.append(sandbox_locked_map[i])
+                continue
             probe_ans, probe_probs, margin = probes[i]
             opt_scores = {
                 k: {
@@ -1496,6 +1703,7 @@ class QwenLLMEngine:
                 for k in LETTERS
             }
             if i not in cot_results:
+                opt_scores = _sync_option_scores(opt_scores, final_answer=probe_ans, keys=LETTERS)
                 final_outputs.append(
                     {
                         "reasoning": (
@@ -1511,6 +1719,7 @@ class QwenLLMEngine:
                         "question_type": q_types[i],
                         "confidence_margin": margin,
                         "verifier_triggered": False,
+                        "numeric_aligned": False,
                     }
                 )
                 continue
@@ -1520,15 +1729,34 @@ class QwenLLMEngine:
             final_reason = cot_pred["reasoning"]
             ver_triggered = i in debiased_map
             ver_ans = None
+            numeric_aligned_i = False
+            ver_source: Optional[str] = None
+
+            if i in calc_lock_indices:
+                sb_i = sandbox_notes_map.get(i) or {}
+                align_fb = align_answer_with_options_numerically(
+                    computed_values=sb_i.get("values") or [],
+                    options=items[i][1],
+                    computed_text=final_reason,
+                    rel_tol=0.015,
+                    computed_tokens=sb_i.get("tokens") or [],
+                )
+                if align_fb is not None:
+                    aligned_l, align_note = align_fb
+                    numeric_aligned_i = True
+                    ver_source = "Python Sandbox • Verified"
+                    if aligned_l != final_ans:
+                        final_ans = aligned_l
+                        final_reason = _trim_to_max_words(f"[{align_note}] {final_reason}", max_words=75)
 
             if ver_triggered:
                 deb_ans, deb_probs = debiased_map[i]
                 ver_ans = deb_ans
+                ver_source = "4-way Cyclic Permutation • Verified"
                 opt_scores = {
                     k: {"prob": round(float(deb_probs.get(k, 0.0)), 4), "margin": opt_scores[k]["margin"]}
                     for k in LETTERS
                 }
-                # Chỉ ghi đè CoT khi trung bình cả 4 phép hoán vị vòng đồng thuận cực cao (>= 0.65)
                 if deb_ans != final_ans and deb_probs.get(deb_ans, 0.0) >= 0.65:
                     final_ans = deb_ans
                     final_reason = _trim_to_max_words(
@@ -1542,6 +1770,7 @@ class QwenLLMEngine:
                 keys=LETTERS,
                 mode="single_choice",
                 min_winner_prob=0.80 if ver_triggered else 0.76,
+                force_winner_prob=0.99 if numeric_aligned_i else None,
             )
             final_outputs.append(
                 {
@@ -1553,8 +1782,10 @@ class QwenLLMEngine:
                     "option_scores": opt_scores,
                     "low_confidence_warning": False,
                     "question_type": q_types[i],
-                    "confidence_margin": margin,
+                    "confidence_margin": opt_scores.get(final_ans, {}).get("margin", margin),
                     "verifier_triggered": ver_triggered,
+                    "numeric_aligned": numeric_aligned_i,
+                    "verification_source": ver_source,
                     "primary_answer": cot_pred["answer"],
                     "verifier_answer": ver_ans,
                 }
@@ -1750,6 +1981,8 @@ class QwenLLMEngine:
             "question_type": q_type,
             "confidence_margin": min_abs_margin,
             "verifier_triggered": verifier_triggered,
+            "numeric_aligned": False,
+            "verification_source": (f"Binary Y/N • exact_k={exact_k}" if exact_k_applied else "Binary Y/N"),
         }
 
     def _answer_true_false(
@@ -1761,17 +1994,22 @@ class QwenLLMEngine:
         q_type: str,
     ) -> Dict[str, Any]:
         """
-        Chấm 2-way logit (A/B) cho câu Đúng/Sai; nếu |margin| < 3.0 tự động chạy thêm lượt
-        hoán đổi vị trí (A. Sai / B. Đúng) + Verifier/CoT để triệt tiêu thiên kiến hay chọn 'Đúng'.
+        Phần 2.3.1 — Chấm Đúng/Sai (hiện lẫn ẩn) nhanh (< 1.5s) & khử thiên kiến chọn 'Đúng':
+          - Dùng Top-3 ngữ cảnh rerank cao nhất cho tốc độ prefill nhanh (< 1.0s).
+          - Chấm 1-token 2-way (`A: Đúng` vs `B: Sai`):
+            + Nếu `|margin| >= 3.0`: chốt tức thì trong 1 lượt LLM.
+            + Nếu `|margin| < 3.0`: chạy thêm đúng 1 lượt hoán đổi vị trí (`A: Sai, B: Đúng`)
+              để triệt tiêu thiên kiến vị trí của LLM 4B (chỉ gọi thêm CoT nếu sau hoán đổi vẫn sát 50/50 hoặc mode=accurate).
         """
         valid_letters = ("A", "B")
         tf_opts = {"A": options.get("A", "Đúng"), "B": options.get("B", "Sai")}
+        tf_contexts = list(contexts[:3])
         norm_mode = mode.strip().lower()
 
         if self.backend == "vllm":
             p_orig = self._vllm_format_messages(
                 SYSTEM_PROMPT_TRUE_FALSE,
-                self._build_user_prompt(question, tf_opts, contexts, fast_mode=True),
+                self._build_user_prompt(question, tf_opts, tf_contexts, fast_mode=True),
             )
             sp = self._vllm_make_sampling_params(max_tokens=1, choice_list=["A", "B"], logprobs=4)
             ro_orig = self.vllm_engine.generate([p_orig], sp, use_tqdm=False)[0]
@@ -1788,41 +2026,29 @@ class QwenLLMEngine:
                 self.llm,
                 question,
                 tf_opts,
-                contexts,
+                tf_contexts,
                 system_prompt=SYSTEM_PROMPT_TRUE_FALSE,
                 valid_letters=valid_letters,
             )
 
-        if norm_mode == "fast":
-            return {
-                "reasoning": f"Đúng/Sai siêu tốc 2-way (margin={margin:.2f}) -> chọn {probe_ans} ({tf_opts[probe_ans]}).",
-                "answer": probe_ans,
-                "predicted_answer": probe_ans,
-                "question_mode": "true_false",
-                "selected_options": [probe_ans],
-                "option_scores": opt_scores,
-                "low_confidence_warning": False,
-                "question_type": q_type,
-                "confidence_margin": margin,
-                "verifier_triggered": False,
-            }
-
         final_ans = probe_ans
         final_probs = dict(orig_probs)
         verifier_triggered = False
+        ver_source: Optional[str] = None
         final_reason = (
             f"Kiểm định Đúng/Sai 2 chiều đạt độ tin cậy cao (margin={margin:.2f}), "
             f"chốt {probe_ans} ({tf_opts[probe_ans]})."
         )
 
-        # Nếu |margin| < 3.0 (hoặc mode=accurate) -> chạy hoán đổi vị trí A/B + CoT/Verifier khử thiên kiến
+        # Nếu |margin| < 3.0 (hoặc mode=accurate) -> chạy đúng 1 lượt hoán đổi vị trí A/B khử thiên kiến
         if abs(margin) < self.true_false_swap_margin or norm_mode == "accurate":
             verifier_triggered = True
+            ver_source = "Position-Swap • Debiased"
             swapped_opts = {"A": tf_opts["B"], "B": tf_opts["A"]}
             if self.backend == "vllm":
                 p_swap = self._vllm_format_messages(
                     SYSTEM_PROMPT_TRUE_FALSE,
-                    self._build_user_prompt(question, swapped_opts, contexts, fast_mode=True),
+                    self._build_user_prompt(question, swapped_opts, tf_contexts, fast_mode=True),
                 )
                 sp = self._vllm_make_sampling_params(max_tokens=1, choice_list=["A", "B"], logprobs=4)
                 ro_swap = self.vllm_engine.generate([p_swap], sp, use_tqdm=False)[0]
@@ -1832,22 +2058,20 @@ class QwenLLMEngine:
                     self.llm,
                     question,
                     swapped_opts,
-                    contexts,
+                    tf_contexts,
                     system_prompt=SYSTEM_PROMPT_TRUE_FALSE,
                     valid_letters=valid_letters,
                 )
 
-            # Quy đổi xác suất lượt hoán đổi về nhãn gốc (swap A == orig B, swap B == orig A)
             swap_probs_orig = {"A": swap_probs_new["B"], "B": swap_probs_new["A"]}
             avg_primary = {k: 0.5 * (orig_probs[k] + swap_probs_orig[k]) for k in valid_letters}
 
-            # Kết hợp thêm Verifier 1.5B (cũng hoán đổi vị trí) nếu đang chạy llama.cpp
             if self.backend != "vllm" and self.verifier_llm is not None:
                 _, v_orig, _ = self._score_single_token_logprobs_llama(
                     self.verifier_llm,
                     question,
                     tf_opts,
-                    contexts,
+                    tf_contexts,
                     system_prompt=SYSTEM_PROMPT_TRUE_FALSE,
                     valid_letters=valid_letters,
                 )
@@ -1855,7 +2079,7 @@ class QwenLLMEngine:
                     self.verifier_llm,
                     question,
                     swapped_opts,
-                    contexts,
+                    tf_contexts,
                     system_prompt=SYSTEM_PROMPT_TRUE_FALSE,
                     valid_letters=valid_letters,
                 )
@@ -1868,17 +2092,25 @@ class QwenLLMEngine:
                 final_probs = avg_primary
 
             deb_ans = max(valid_letters, key=lambda k: final_probs[k])
-            cot_res = self._run_tf_cot(question, tf_opts, contexts)
-            final_ans = cot_res["answer"]
-            final_reason = cot_res["reasoning"]
+            deb_conf = float(final_probs[deb_ans])
 
-            # Nếu hoán đổi vị trí + Verifier nghiêng rất mạnh sang nhãn khác CoT (>= 0.72), ưu tiên kết quả khử thiên kiến
-            if deb_ans != final_ans and final_probs.get(deb_ans, 0.0) >= 0.72:
+            # Nếu sau hoán đổi vị trí đã nghiêng rõ (>= 0.62) ở chế độ fast/adaptive -> chốt nhanh (< 1.5s)!
+            if norm_mode != "accurate" and deb_conf >= 0.62:
                 final_ans = deb_ans
-                final_reason = _trim_to_max_words(
-                    f"[Khử thiên kiến hoán đổi A/B chọn {deb_ans}] {final_reason}",
-                    max_words=55,
+                final_reason = (
+                    f"Kiểm định hoán đổi vị trí A/B (khử thiên kiến Đúng/Sai) đạt {deb_conf * 100:.1f}%, "
+                    f"chốt {deb_ans} ({tf_opts[deb_ans]})."
                 )
+            else:
+                cot_res = self._run_tf_cot(question, tf_opts, tf_contexts)
+                final_ans = cot_res["answer"]
+                final_reason = cot_res["reasoning"]
+                if deb_ans != final_ans and deb_conf >= 0.72:
+                    final_ans = deb_ans
+                    final_reason = _trim_to_max_words(
+                        f"[Khử thiên kiến hoán đổi A/B chọn {deb_ans}] {final_reason}",
+                        max_words=55,
+                    )
 
             p_a = max(min(final_probs["A"], 0.9999), 0.0001)
             eff_m = round(math.log(p_a / (1.0 - p_a)), 3)
@@ -1905,8 +2137,10 @@ class QwenLLMEngine:
             "option_scores": opt_scores,
             "low_confidence_warning": False,
             "question_type": q_type,
-            "confidence_margin": margin,
+            "confidence_margin": opt_scores.get(final_ans, {}).get("margin", margin),
             "verifier_triggered": verifier_triggered,
+            "numeric_aligned": False,
+            "verification_source": ver_source,
         }
 
     # ==========================================================================
@@ -1953,8 +2187,116 @@ class QwenLLMEngine:
             return self._answer_mcq_batch_vllm([(question, norm_opts, contexts)], mode=mode)[0]
 
         norm_mode = mode.strip().lower()
+        need_python_calc = requires_deterministic_python_calc(question, norm_opts, q_type=q_type)
 
-        # 1. Chế độ siêu tốc: 1-token last-logits (~150ms!)
+        # Phần 2.1 & 2.2: KHÓA CỨNG NHÁNH TÍNH TOÁN TẤT ĐỊNH (`CALCULATION_FORMULA`) —
+        # Bất kể chế độ `fast`, `adaptive` hay `accurate`, VÔ HIỆU HÓA nhánh 1-token và margin short-circuit,
+        # chạy thẳng Safe Python Math Sandbox + Deterministic Numeric Alignment!
+        if need_python_calc:
+            sb = self._run_safe_python_math_eval_llama(question, norm_opts, contexts=contexts)
+            align_hit = (
+                align_answer_with_options_numerically(
+                    computed_values=sb["values"],
+                    options=norm_opts,
+                    computed_text=sb["stdout"],
+                    rel_tol=0.015,
+                    computed_tokens=sb["tokens"],
+                )
+                if sb.get("ok")
+                else None
+            )
+            if align_hit is not None:
+                aligned_letter, align_note = align_hit
+                synced_scores = _sync_option_scores(
+                    {k: {"prob": 0.25, "margin": 0.0} for k in LETTERS},
+                    final_answer=aligned_letter,
+                    keys=LETTERS,
+                    mode="single_choice",
+                    force_winner_prob=0.99,
+                )
+                reason_clean = _trim_to_max_words(
+                    f"Tính toán tất định Python Sandbox: {sb['summary']}. {align_note}",
+                    max_words=75,
+                )
+                return {
+                    "reasoning": reason_clean,
+                    "answer": aligned_letter,
+                    "predicted_answer": aligned_letter,
+                    "question_mode": "single_choice",
+                    "selected_options": [aligned_letter],
+                    "option_scores": synced_scores,
+                    "low_confidence_warning": False,
+                    "question_type": q_type,
+                    "confidence_margin": synced_scores[aligned_letter]["margin"],
+                    "verifier_triggered": False,
+                    "numeric_aligned": True,
+                    "verification_source": "Python Sandbox • Verified",
+                    "primary_answer": aligned_letter,
+                    "verifier_answer": None,
+                }
+
+            # Fallback an toàn 1 lần sang CoT toán học ngắn gọn (Top-2 ngữ cảnh; KHÔNG dán nhãn [CHÍNH XÁC]
+            # nếu đầu ra Sandbox không khớp bất kỳ phương án A/B/C/D nào để tránh đánh lạc hướng CoT!)
+            cot_pred = self._run_calc_cot_llama(
+                question=question,
+                options=norm_opts,
+                contexts=contexts,
+                sandbox_note=None,
+            )
+            final_answer = cot_pred["answer"]
+            final_reasoning = cot_pred["reasoning"]
+            numeric_aligned = False
+            ver_source: Optional[str] = None
+            align_fb = align_answer_with_options_numerically(
+                computed_values=sb.get("values") or [],
+                options=norm_opts,
+                computed_text=cot_pred.get("ket_qua", ""),
+                rel_tol=0.015,
+                computed_tokens=sb.get("tokens") or [],
+            )
+            if align_fb is not None:
+                aligned_letter, align_note = align_fb
+                numeric_aligned = True
+                ver_source = "Python Sandbox • Verified"
+                if aligned_letter != final_answer:
+                    logger.info(
+                        "Deterministic Numeric Alignment (fallback CoT) điều chỉnh: %s -> %s (%s)",
+                        final_answer,
+                        aligned_letter,
+                        align_note,
+                    )
+                    final_answer = aligned_letter
+                    final_reasoning = _trim_to_max_words(f"[{align_note}] {final_reasoning}", max_words=75)
+
+            _, _, margin_fb, base_scores = self._score_single_token_with_details_llama(
+                self.llm, question, norm_opts, contexts
+            )
+            synced_scores = _sync_option_scores(
+                base_scores,
+                final_answer=final_answer,
+                keys=LETTERS,
+                mode="single_choice",
+                min_winner_prob=0.82,
+                force_winner_prob=0.99 if numeric_aligned else None,
+            )
+            return {
+                "reasoning": final_reasoning,
+                "answer": final_answer,
+                "predicted_answer": final_answer,
+                "question_mode": "single_choice",
+                "selected_options": [final_answer],
+                "option_scores": synced_scores,
+                "low_confidence_warning": False,
+                "question_type": q_type,
+                "confidence_margin": synced_scores.get(final_answer, {}).get("margin", margin_fb),
+                "verifier_triggered": False,
+                "numeric_aligned": numeric_aligned,
+                "verification_source": ver_source,
+                "primary_answer": cot_pred["answer"],
+                "verifier_answer": None,
+            }
+
+        # 1. Chế độ siêu tốc (chỉ cho câu lý thuyết/tra cứu — câu tính toán đã bị khóa cứng ở trên!): 1-token last-logits (~150ms!)
         if norm_mode == "fast":
             letter, _, margin, opt_scores = self._score_single_token_with_details_llama(
                 self.llm, question, norm_opts, contexts
@@ -1971,6 +2313,8 @@ class QwenLLMEngine:
                 "question_type": q_type,
                 "confidence_margin": margin,
                 "verifier_triggered": False,
+                "numeric_aligned": False,
+                "verification_source": None,
             }
 
         # 2. Thăm dò độ tin cậy bằng 1-token last-logits (~150ms!)
@@ -1978,7 +2322,7 @@ class QwenLLMEngine:
             self.llm, question, norm_opts, contexts
         )
 
-        # Chế độ adaptive: câu rõ ràng chốt ngay để tối ưu tốc độ;
+        # Chế độ adaptive: câu lý thuyết rõ ràng chốt ngay để tối ưu tốc độ;
         # Riêng câu hỏi PHỦ ĐỊNH/LOẠI TRỪ nâng ngưỡng an toàn (+3.0) chống lỗi đảo cực logic!
         effective_threshold = (
             self.confidence_margin_threshold + 3.0
@@ -2001,67 +2345,36 @@ class QwenLLMEngine:
                 "question_type": q_type,
                 "confidence_margin": margin,
                 "verifier_triggered": False,
+                "numeric_aligned": False,
+                "verification_source": None,
             }
 
-        # 3. Nhánh CALCULATION_FORMULA: RAG-Grounded Safe Python Math Sandbox (2–8 dòng) + CoT Top-2 gọn (max_tokens=256) + Đối chiếu Số học
+        # 3. Suy luận Short-CoT JSON chuẩn trên LLM Chính
         numeric_aligned = False
-        sandbox_vals: List[float] = []
-        if q_type == "CALCULATION_FORMULA":
-            sandbox_note, sandbox_vals = self._run_safe_python_math_eval_llama(
-                question, norm_opts, contexts=contexts
-            )
-            cot_pred = self._run_calc_cot_llama(
-                question=question,
-                options=norm_opts,
-                contexts=contexts,
-                sandbox_note=sandbox_note,
-            )
-            final_answer = cot_pred["answer"]
-            final_reasoning = cot_pred["reasoning"]
-            align_hit = align_answer_with_options_numerically(
-                computed_values=sandbox_vals,
-                options=norm_opts,
-                computed_text=cot_pred.get("ket_qua", ""),
-                rel_tol=0.01,
-            )
-            if align_hit is not None:
-                aligned_letter, align_note = align_hit
-                numeric_aligned = True
-                if aligned_letter != final_answer:
-                    logger.info(
-                        "Deterministic Numeric Alignment điều chỉnh: %s -> %s (%s)",
-                        final_answer,
-                        aligned_letter,
-                        align_note,
-                    )
-                    final_answer = aligned_letter
-                    final_reasoning = _trim_to_max_words(f"[{align_note}] {final_reasoning}", max_words=75)
-        else:
-            # 3b. Suy luận Short-CoT JSON chuẩn trên LLM Chính
-            cot_pred = self._run_primary_cot_llama(
-                question=question, options=norm_opts, contexts=contexts
-            )
-            final_answer = cot_pred["answer"]
-            final_reasoning = cot_pred["reasoning"]
+        cot_pred = self._run_primary_cot_llama(
+            question=question, options=norm_opts, contexts=contexts
+        )
+        final_answer = cot_pred["answer"]
+        final_reasoning = cot_pred["reasoning"]
 
         verifier_triggered = False
         verifier_answer: Optional[str] = None
+        ver_source_sc: Optional[str] = None
 
-        # 4. Cross-Check theo luật đồng thuận cao (không ghi đè khi đã khớp số học tuyệt đối < 1%):
+        # 4. Cross-Check theo luật đồng thuận cao:
         #    - Dual-LLM: Cyclic Permutation trên cả Primary + Verifier 1.5B.
         #    - Single-LLM (5.23B): khi CoT mâu thuẫn với Probe, chạy Cyclic Permutation tự kiểm chứng trên Primary (~150ms).
         need_dual_check = (
-            not numeric_aligned
-            and self.verifier_llm is not None
+            self.verifier_llm is not None
             and (margin < self.confidence_margin_threshold or cot_pred["answer"] != probe_ans)
         )
         need_single_cyclic_check = (
-            not numeric_aligned
-            and self.verifier_llm is None
+            self.verifier_llm is None
             and cot_pred["answer"] != probe_ans
         )
         if need_dual_check and self.verifier_llm is not None:
             verifier_triggered = True
+            ver_source_sc = "Dual-LLM Cross-Check • Verified"
             primary_debiased_ans, primary_debiased = self._score_with_cyclic_shuffle_llama(
                 self.llm, question, norm_opts, contexts
             )
@@ -2098,6 +2411,7 @@ class QwenLLMEngine:
                 )
         elif need_single_cyclic_check:
             verifier_triggered = True
+            ver_source_sc = "Cyclic Permutation • Verified"
             primary_debiased_ans, primary_debiased = self._score_with_cyclic_shuffle_llama(
                 self.llm, question, norm_opts, contexts
             )
@@ -2121,13 +2435,13 @@ class QwenLLMEngine:
                     max_words=60,
                 )
 
-        # Tầng 4.4: Đồng bộ tuyệt đối mảng xác suất `option_scores` với `final_answer` chốt cuối!
+        # Tầng 4.4 / Phần 3.2: Đồng bộ tuyệt đối mảng xác suất `option_scores` với `final_answer` chốt cuối!
         opt_scores = _sync_option_scores(
             opt_scores,
             final_answer=final_answer,
             keys=LETTERS,
             mode="single_choice",
-            min_winner_prob=0.92 if numeric_aligned else 0.78,
+            min_winner_prob=0.78,
         )
         effective_margin = opt_scores.get(final_answer, {}).get("margin", margin)
 
@@ -2143,6 +2457,7 @@ class QwenLLMEngine:
             "confidence_margin": effective_margin,
             "verifier_triggered": verifier_triggered,
             "numeric_aligned": numeric_aligned,
+            "verification_source": ver_source_sc,
             "primary_answer": cot_pred["answer"],
             "verifier_answer": verifier_answer,
         }
