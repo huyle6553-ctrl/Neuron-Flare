@@ -66,8 +66,9 @@ jobs:
           echo "IMAGE_TAG=$IMAGE_LOWER" >> "$GITHUB_ENV"
           docker build -f Dockerfile -t "$IMAGE_LOWER" .
 
-      - name: Verify image offline compliance (--network none, <= 7.0B, 0 Cloud API)
+      - name: Verify image offline compliance (--network none, <= 7.0B, Python 3.11 import src.api)
         run: |
+          docker run --rm --network none "$IMAGE_TAG" python -c "import compileall, sys; ok = compileall.compile_dir('/app/src', quiet=1, force=True); assert ok; import src.api; print('PY311_IMPORT_API_OK:', sys.version)"
           docker run --rm --network none "$IMAGE_TAG" python scripts/verify_compliance.py
 
       - name: Push prebuilt image to GHCR (ready for `docker compose pull`)

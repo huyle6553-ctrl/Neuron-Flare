@@ -741,7 +741,7 @@ def normalize_math_and_ocr_text(text: str) -> str:
     s = re.sub(r"\b10\s*\?\s*(-?\d{1,2})\b", r"10^\1", s)
     s = re.sub(
         r"(\b10)\s*\^\s*[\(\{]\s*([-–−]?\s*\d{1,2})\s*[\)\}]",
-        lambda m: f"10^{re.sub(r'[–−\\s]+', lambda x: '-' if x.group(0).strip() in ('–', '−') else '', m.group(2))}",
+        lambda m: "10^" + re.sub(r"[–−\s]+", lambda x: "-" if x.group(0).strip() in ("–", "−") else "", m.group(2)),
         s,
     )
     s = re.sub(
@@ -1195,7 +1195,7 @@ def _latex_to_clean_math(latex: str) -> str:
     # Gom chỉ số dưới bị MFR tách khoảng trắng giữa các chữ cái (`n_m i n` -> `n_min`, `R_e f f` -> `R_eff`)
     s = re.sub(
         r"\b([A-Za-zη])_([A-Za-z0-9](?:\s+[A-Za-z0-9]){1,5})(?=\s|$|[=≈><≥≤,;:)\/])",
-        lambda m: f"{m.group(1)}_{re.sub(r'\s+', '', m.group(2))}",
+        lambda m: m.group(1) + "_" + re.sub(r"\s+", "", m.group(2)),
         s,
     )
     # Xóa cặp ngoặc rỗng thừa do MFR sinh ra (`T_{} { } p` -> `T_p`)

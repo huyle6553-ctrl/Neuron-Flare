@@ -84,7 +84,8 @@ COPY models/vietocr/ /app/models/vietocr/
 COPY models/math_ocr/ /app/models/math_ocr/
 COPY models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf /app/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
 
-RUN mkdir -p /app/data_train /app/submissions /app/models/hf_cache
+RUN mkdir -p /app/data_train /app/submissions /app/models/hf_cache \
+    && python -m compileall -q -f /app/src /app/scripts
 
 EXPOSE 8000
 
