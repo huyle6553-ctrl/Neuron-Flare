@@ -632,8 +632,17 @@ def normalize_math_and_ocr_text(text: str) -> str:
     s = re.sub(r"(10\^-?\d+)\s*\?(?=\s*[,;a-zA-Z])", r"\1", s)
     s = re.sub(r"(10\^-?\d+)([A-Za-zÀ-ỹ])", r"\1 \2", s)
 
-    # 8. Chuẩn hóa toán tử so sánh & ký hiệu phổ biến
+    # 8. Chuẩn hóa toán tử so sánh, mũi tên quy trình `→` & ký hiệu phổ biến
     s = s.replace("~=", "≈").replace("<=", "≤").replace(">=", "≥")
+    # Khôi phục mũi tên `→` bị VietOCR đọc thành ` ? ` giữa dòng (VD: `Bus trường ? Bus hệ thống`)
+    s = re.sub(r"(?<=[A-Za-zÀ-ỹ0-9])\s+\?\s+(?=[A-ZÀ-Ỹa-zà-ỹ])", " → ", s)
+    # Nếu dòng đã có mũi tên `→` HOẶC có >= 2 dấu ` - ` nối chuỗi các cụm viết hoa (VD: `Bus hệ thống - Bus trường - Mạng công ty`) -> đổi sang ` → `
+    norm_arrow_lines: List[str] = []
+    for ln in s.split("\n"):
+        if " → " in ln or len(re.findall(r"(?<=[A-Za-zÀ-ỹ0-9])\s+[-–—]\s+(?=[A-ZÀ-Ỹ])", ln)) >= 2:
+            ln = re.sub(r"(?<=[A-Za-zÀ-ỹ0-9])\s+[-–—]\s+(?=[A-ZÀ-Ỹ])", " → ", ln)
+        norm_arrow_lines.append(ln)
+    s = "\n".join(norm_arrow_lines)
     # Gọn khoảng trắng thừa trong từng dòng (giữ nguyên xuống dòng)
     s = "\n".join(re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in s.split("\n"))
     return s.strip()
@@ -1072,13 +1081,23 @@ class OfflineImageExtractor:
 
                     if not hasattr(PIL.Image, "ANTIALIAS"):
                         PIL.Image.ANTIALIAS = PIL.Image.Resampling.LANCZOS
-                    for _mod in ("gdown", "requests"):
-                        if _mod not in sys.modules:
-                            sys.modules[_mod] = types.ModuleType(_mod)
-
                     from rapidocr_onnxruntime import RapidOCR
-                    from vietocr.tool.config import Cfg
-                    from vietocr.tool.predictor import Predictor
+
+                    # Chặn tạm gdown/requests chỉ trong lúc import vietocr rồi khôi phục ngay sys.modules
+                    # (tránh làm hỏng `requests` thật mà `transformers` / `sentence-transformers` cần sau đó!)
+                    _saved_mods = {m: sys.modules.get(m) for m in ("gdown", "requests")}
+                    try:
+                        for _mod in ("gdown", "requests"):
+                            if _mod not in sys.modules:
+                                sys.modules[_mod] = types.ModuleType(_mod)
+                        from vietocr.tool.config import Cfg
+                        from vietocr.tool.predictor import Predictor
+                    finally:
+                        for _mod, _orig in _saved_mods.items():
+                            if _orig is None:
+                                sys.modules.pop(_mod, None)
+                            else:
+                                sys.modules[_mod] = _orig
 
                     self._det_engine = RapidOCR(use_det=True, use_cls=False, use_rec=False)
                     self._rec_engine = RapidOCR(use_det=False, use_cls=False, use_rec=True)
@@ -1136,11 +1155,33 @@ class OfflineImageExtractor:
 
         work = img_bgr.copy()
         if mean_luma < 95.0:
+            # 1. Chỉ giữ nguyên (không đảo) các ô badge hình khối màu sáng đặc (VD ô vuông vàng chữ đen A/B/C/D),
+            # không tác động lên dòng chữ màu vàng mảnh như `CHỌN 1 ĐÁP ÁN` trên nền tối!
+            hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+            bright_badge = ((hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 145)).astype(np.uint8) * 255
+            badge_mask = np.zeros_like(gray, dtype=bool)
+            if int(np.count_nonzero(bright_badge)) > 0:
+                k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
+                closed = cv2.morphologyEx(bright_badge, cv2.MORPH_CLOSE, k_close)
+                n_lbl, lbl_map, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+                for lbl_i in range(1, n_lbl):
+                    area = int(stats[lbl_i, cv2.CC_STAT_AREA])
+                    bw = int(stats[lbl_i, cv2.CC_STAT_WIDTH])
+                    bh = int(stats[lbl_i, cv2.CC_STAT_HEIGHT])
+                    if area >= 220 and 0.6 <= (bw / max(bh, 1)) <= 1.8 and (area / max(bw * bh, 1)) >= 0.55:
+                        badge_mask |= lbl_map == lbl_i
+
             inv_gray = cv2.bitwise_not(gray)
-            inv_norm = cv2.normalize(inv_gray, None, 0, 255, cv2.NORM_MINMAX)
-            clahe = cv2.createCLAHE(clipLimit=1.6, tileGridSize=(8, 8))
-            inv_clahe = clahe.apply(inv_norm)
-            work = cv2.cvtColor(inv_clahe, cv2.COLOR_GRAY2BGR)
+            combined = inv_gray.copy()
+            if np.any(badge_mask):
+                combined[badge_mask] = gray[badge_mask]
+
+            # 2. Tẩy nền tối sang trắng tinh (loại bỏ viền thẻ mờ/gradient gây ảo giác chữ thừa cho VietOCR)
+            bg_p = float(np.percentile(combined, 65))
+            hi_cut = max(bg_p * 0.92, 160.0)
+            lo_cut = min(float(np.percentile(combined, 2)), hi_cut - 40.0)
+            stretched = np.clip((combined.astype(np.float32) - lo_cut) * (255.0 / max(hi_cut - lo_cut, 1.0)), 0.0, 255.0).astype(np.uint8)
+            work = cv2.cvtColor(stretched, cv2.COLOR_GRAY2BGR)
             inverted = True
 
         max_dim = max(orig_w, orig_h, 1)
@@ -1743,8 +1784,8 @@ def _normalize_option_markers_for_parse(text: str) -> str:
 
 def _fallback_parse_unlabeled_quiz(text: str, q_id: str) -> Optional[Dict[str, Any]]:
     """
-    Tầng 3 dự phòng cho ảnh chụp câu hỏi web không có chữ cái A/B/C/D (chỉ có 4 nút radio tròn ○
-    hoặc 2 nút Đúng/Sai ngay sau câu hỏi kết thúc bằng `?` hoặc `:`).
+    Tầng 3 dự phòng cho ảnh chụp câu hỏi web không có dấu chấm sau A/B/C/D (ô badge màu A/B/C/D,
+    lưới thẻ 2×2 ngăn cách bằng ` | `, 4 nút radio tròn ○, hoặc 2 nút Đúng/Sai sau `?` / `:`).
     """
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if len(lines) < 3:
@@ -1752,7 +1793,7 @@ def _fallback_parse_unlabeled_quiz(text: str, q_id: str) -> Optional[Dict[str, A
 
     # Tìm dòng kết thúc câu hỏi (`?` hoặc `:`) cuối cùng trước các dòng phương án
     q_end_idx = -1
-    for idx in range(len(lines) - 2):
+    for idx in range(len(lines) - 1):
         if lines[idx].endswith("?") or lines[idx].endswith(":"):
             q_end_idx = idx
 
@@ -1760,13 +1801,32 @@ def _fallback_parse_unlabeled_quiz(text: str, q_id: str) -> Optional[Dict[str, A
         return None
 
     tail = lines[q_end_idx + 1 :]
-    # Xóa ký hiệu nút radio ở đầu các dòng phương án
+    # Tách thêm các hàng lưới 2×2 phân tách bằng ` | ` (VD: 2 hàng × 2 cột = 4 phương án A, B, C, D)
+    expanded_tail: List[str] = []
+    for ln in tail:
+        if " | " in ln:
+            parts = [p.strip() for p in ln.split(" | ") if p.strip()]
+            expanded_tail.extend(parts)
+        else:
+            expanded_tail.append(ln)
+
+    # Xóa ký hiệu nút radio hoặc chữ cái badge đơn (`A `, `B `, `C `, `D `) ở đầu các phương án
     cleaned_tail = [
-        re.sub(r"^(?:[O0o○●◎◉◯□▢■▪•·\-–—]|\[[ xX✓✔]?\]|\(\s*\))\s*", "", ln).strip()
-        for ln in tail
+        re.sub(
+            r"^(?:(?:[O0o○●◎◉◯□▢■▪•·\-–—]|\[[ xX✓✔]?\]|\(\s*\))\s*|[A-Da-d](?:\s*[.):])?\s+)",
+            "",
+            ln,
+        ).strip()
+        for ln in expanded_tail
     ]
     cleaned_tail = [x for x in cleaned_tail if x]
-    q_part = " ".join(lines[: q_end_idx + 1]).strip()
+    # Chuyển tiêu đề chế độ UI (`CHỌN 1 ĐÁP ÁN`, `CHỌN NHIỀU ĐÁP ÁN`, kể cả khi mất dấu nhẹ trên chữ 10px) về dạng chuẩn gọn
+    q_lines = lines[: q_end_idx + 1]
+    if q_lines and re.match(r"^ch[oọ]n\s+1\s+[dđ][aáàả]p\s+[aáàả]n$", q_lines[0], flags=re.IGNORECASE):
+        q_lines = ["(Chọn 1 đáp án)"] + q_lines[1:]
+    elif q_lines and re.match(r"^ch[oọ]n\s+nhi[eềeê]u\s+[dđ][aáàả]p\s+[aáàả]n$", q_lines[0], flags=re.IGNORECASE):
+        q_lines = ["(Chọn nhiều đáp án)"] + q_lines[1:]
+    q_part = " ".join(q_lines).strip()
     if len(q_part) < 10:
         return None
 
