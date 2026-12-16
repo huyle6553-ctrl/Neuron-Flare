@@ -42,6 +42,7 @@ from src import (
 from src.evaluate import ensure_vector_store_ready, get_gpu_vram_info
 from src.ingest import run_ingestion
 from src.llm_engine import QwenLLMEngine
+from src.math_normalizer import normalize_math_text, normalize_mcq_payload
 from src.multimodal_input import (
     SUPPORTED_IMAGE_EXTENSIONS,
     SUPPORTED_INPUT_EXTENSIONS,
@@ -548,30 +549,44 @@ def predict_single(req: PredictRequest) -> Dict[str, Any]:
         service.initialize()
 
     opts_dict = _extract_normalized_options(req.options)
+    # Tầng 1: Chuẩn hóa toán học & Unicode tổng quát cho 100% đầu vào trước Retrieval / LLM
+    clean_question, clean_opts_opt = normalize_mcq_payload(req.question, opts_dict)
+    clean_opts = clean_opts_opt or opts_dict
+
     resolved_q_mode = (
-        detect_question_mode(req.question, opts_dict)
+        detect_question_mode(clean_question, clean_opts)
         if req.question_mode == "auto"
         else req.question_mode
     )
-    if len(opts_dict) == 2:
+    if len(clean_opts) == 2:
         resolved_q_mode = "true_false"
 
-    img_ctx = (req.image_context or "").strip()
+    img_ctx = normalize_math_text((req.image_context or "").strip())
     # Chống lặp chuỗi OCR đề thi vào truy vấn bge-m3 / chunk #1 (tránh làm chậm Ret 3-5x)
     if img_ctx:
-        q_words = set(re.findall(r"\w+", req.question.lower()))
+        q_words = set(re.findall(r"\w+", clean_question.lower()))
         img_words = set(re.findall(r"\w+", img_ctx.lower()))
         if q_words and (len(q_words & img_words) / max(len(q_words), 1)) >= 0.65:
             img_ctx = ""
-    ret_query = f"{req.question}\n{img_ctx[:400]}" if img_ctx else req.question
+    ret_query = f"{clean_question}\n{img_ctx[:400]}" if img_ctx else clean_question
     t_start = time.perf_counter()
 
     with service.lock:
         t_ret0 = time.perf_counter()
         rag_contexts = service.retriever.retrieve(
             query=ret_query,
-            options=opts_dict,
+            options=clean_opts,
             question_mode=resolved_q_mode,
+        )
+        per_opt_contexts = (
+            service.retriever.retrieve_per_option_evidence(
+                query=clean_question,
+                options=clean_opts,
+                base_contexts=rag_contexts,
+                extra_top_k=2,
+            )
+            if resolved_q_mode == "multi_choice"
+            else None
         )
         contexts = merge_image_context_into_contexts(
             rag_contexts, img_ctx, req.image_filename
@@ -580,19 +595,20 @@ def predict_single(req: PredictRequest) -> Dict[str, Any]:
 
         t_llm0 = time.perf_counter()
         pred = service.llm_engine.answer_mcq(
-            question=req.question,
-            options=opts_dict,
+            question=clean_question,
+            options=clean_opts,
             contexts=contexts,
             mode=req.mode,
             question_mode=resolved_q_mode,
+            option_contexts=per_opt_contexts,
         )
         llm_ms = (time.perf_counter() - t_llm0) * 1000.0
 
         # Hạng mục 4: Tự động lưu vết Từ khóa -> Chunk ID khi độ tin cậy cao (KHÔNG cache đáp án)
         trace_info = service.retriever.record_keyword_trace(
-            question=req.question,
+            question=clean_question,
             contexts=rag_contexts,
-            options=opts_dict,
+            options=clean_opts,
             confidence_margin=pred.get("confidence_margin"),
         )
 
@@ -632,6 +648,8 @@ def predict_single(req: PredictRequest) -> Dict[str, Any]:
         "used_image_context": bool(img_ctx),
         "confidence_margin": pred.get("confidence_margin"),
         "verifier_triggered": pred.get("verifier_triggered", False),
+        "numeric_aligned": bool(pred.get("numeric_aligned", False)),
+        "exact_k": pred.get("exact_k"),
         "keyword_trace_saved": bool(trace_info.get("saved", False)),
         "retrieval_confidence": round(top_rerank, 4),
         "latency_ms": round(total_ms, 1),
@@ -674,15 +692,18 @@ def predict_batch(req: BatchPredictRequest) -> Dict[str, Any]:
             try:
                 raw_val = item.options.model_dump() if isinstance(item.options, MCQOptions) else item.options
                 opts_dict = normalize_mcq_options(raw_val)
+                clean_q_item, clean_opts_item = normalize_mcq_payload(item.question, opts_dict)
+                opts_dict = clean_opts_item or opts_dict
+                item.question = clean_q_item
                 q_mode = (
-                    detect_question_mode(item.question, opts_dict)
+                    detect_question_mode(clean_q_item, opts_dict)
                     if (not item.question_mode or item.question_mode == "auto")
                     else item.question_mode
                 )
                 if len(opts_dict) == 2:
                     q_mode = "true_false"
-                img_ctx = (item.image_context or "").strip()
-                ret_query = f"{item.question}\n{img_ctx[:600]}" if img_ctx else item.question
+                img_ctx = normalize_math_text((item.image_context or "").strip())
+                ret_query = f"{clean_q_item}\n{img_ctx[:600]}" if img_ctx else clean_q_item
                 with service.lock:
                     rag_ctxs = service.retriever.retrieve(
                         query=ret_query, options=opts_dict, question_mode=q_mode
@@ -1002,15 +1023,16 @@ def enterprise_chat(req: EnterpriseChatRequest) -> Dict[str, Any]:
     if service.retriever is None or service.llm_engine is None:
         service.initialize()
 
+    clean_chat_q = normalize_math_text(req.question)
     t0 = time.perf_counter()
     with service.lock:
         t_ret0 = time.perf_counter()
-        contexts = service.retriever.retrieve(query=req.question, options=None)
+        contexts = service.retriever.retrieve(query=clean_chat_q, options=None)
         ret_ms = (time.perf_counter() - t_ret0) * 1000.0
 
         t_llm0 = time.perf_counter()
         res = service.llm_engine.answer_freeform(
-            question=req.question,
+            question=clean_chat_q,
             contexts=contexts,
             max_tokens=req.max_tokens,
         )

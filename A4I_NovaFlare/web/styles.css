@@ -1852,3 +1852,92 @@ sub {
 .hidden {
   display: none !important;
 }
+
+/* ==================== GIAO DIỆN THI ĐẤU TỐI GIẢN (EXAM MINIMAL) ==================== */
+body.exam-minimal .topbar {
+  padding: 9px 20px;
+}
+
+body.exam-minimal .brand-logo {
+  width: 36px;
+  height: 36px;
+  font-size: 0.92rem;
+  border-radius: 9px;
+}
+
+body.exam-minimal .brand h1 {
+  font-size: 1.05rem;
+}
+
+body.exam-minimal .brand p {
+  font-size: 0.76rem;
+}
+
+body.exam-minimal .container {
+  max-width: 1380px;
+  padding: 12px 18px 28px;
+}
+
+body.exam-minimal .unified-dropzone {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border: 1.5px solid var(--border);
+  border-radius: 11px;
+}
+
+body.exam-minimal .unified-dropzone.drag-over {
+  border-style: dashed;
+  border-color: var(--success-border);
+  background: var(--success-bg);
+}
+
+body.exam-minimal .dropzone-title {
+  font-size: 0.92rem;
+  margin-bottom: 0;
+}
+
+body.exam-minimal .quick-text-paste-panel {
+  margin-top: 8px;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+body.exam-minimal .quick-text-paste-box {
+  min-height: 58px;
+  padding: 8px 11px;
+  font-size: 0.93rem;
+}
+
+.quick-text-paste-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+body.exam-minimal .mode-inline select {
+  min-width: 195px;
+  padding: 5px 8px;
+  font-size: 0.84rem;
+}
+
+body.exam-minimal .card {
+  padding: 14px 16px;
+  border-radius: 11px;
+}
+
+body.exam-minimal .card-header {
+  margin-bottom: 10px;
+}
+
+body.exam-minimal .grid-two {
+  gap: 14px;
+}
+
+body.exam-minimal .feedback-bar {
+  margin-top: 10px;
+  padding-top: 8px;
+}

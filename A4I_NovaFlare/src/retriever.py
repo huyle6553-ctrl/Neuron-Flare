@@ -37,6 +37,7 @@ from src import (
     tokenize_technical_text,
 )
 from src.ingest import load_embedding_model
+from src.math_normalizer import normalize_mcq_payload
 from src.rag_innovations import (
     KeywordChunkTracer,
     decompose_query,
@@ -447,6 +448,9 @@ class HybridRetriever:
         if not query or not query.strip():
             raise ValueError("Câu hỏi truy vấn không được để trống.")
 
+        # Tầng 1: Chuẩn hóa toán học & Unicode tổng quát TRƯỚC khi chạy Dense/BM25/Rerank
+        query, options = normalize_mcq_payload(query, options)
+
         resolved_q_mode = (
             detect_question_mode(query, options)
             if (not question_mode or question_mode == "auto")
@@ -533,6 +537,93 @@ class HybridRetriever:
             )
 
         return final_chunks
+
+    def retrieve_per_option_evidence(
+        self,
+        query: str,
+        options: Dict[str, str],
+        base_contexts: Optional[List[Dict[str, Any]]] = None,
+        extra_top_k: int = 2,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Tầng 3 (Option-Aware Per-Option Evidence cho `multi_choice`):
+        Truy xuất nhanh Top-2 đoạn ngữ cảnh bổ sung chuyên biệt cho từng cặp `(question + option_i)`
+        bằng BM25 (< 2ms) + Rerank 1 batch duy nhất trên các ứng viên chưa có trong `base_contexts`.
+        Giúp không bỏ sót bằng chứng của các phương án ghép nhiều chủ đề.
+        """
+        if not options:
+            return {}
+        query, norm_opts = normalize_mcq_payload(query, options)
+        base_ids = {str(c.get("chunk_id", "")) for c in (base_contexts or [])}
+
+        # Bước 1: BM25 cực nhanh (< 1ms/phương án) tìm ứng viên đặc trưng cho từng phương án
+        per_opt_cands: Dict[str, List[Dict[str, Any]]] = {}
+        all_pairs: List[tuple[str, str]] = []
+        pair_meta: List[tuple[str, Dict[str, Any]]] = []
+
+        for letter in ("A", "B", "C", "D"):
+            opt_txt = (norm_opts or {}).get(letter, "").strip()
+            if not opt_txt:
+                continue
+            q_opt = f"{query} {opt_txt}"
+            bm25_ids = self._sparse_search(q_opt, pool_size=8)
+            chosen_cands: List[Dict[str, Any]] = []
+            for idx in bm25_ids:
+                if not (0 <= idx < len(self.chunks)):
+                    continue
+                ch = self.chunks[idx]
+                cid = str(ch.get("chunk_id", ""))
+                if cid in base_ids:
+                    continue
+                chosen_cands.append(dict(ch))
+                if len(chosen_cands) >= 3:
+                    break
+            per_opt_cands[letter] = chosen_cands
+            for cand in chosen_cands:
+                all_pairs.append((q_opt, cand["text"]))
+                pair_meta.append((letter, cand))
+
+        if not all_pairs:
+            return {}
+
+        # Bước 2: Chấm điểm Reranker 1 batch duy nhất với dynamic padding + inference_mode
+        scores: List[float] = []
+        use_cuda_amp = self.rerank_device.type == "cuda" and self.rerank_dtype in (
+            torch.bfloat16,
+            torch.float16,
+        )
+        with torch.inference_mode():
+            for start in range(0, len(all_pairs), self.rerank_batch_size):
+                batch_pairs = all_pairs[start : start + self.rerank_batch_size]
+                encoded = self.rerank_tokenizer(
+                    batch_pairs,
+                    padding=True,
+                    truncation=True,
+                    max_length=self.rerank_max_length,
+                    return_tensors="pt",
+                ).to(self.rerank_device)
+                if use_cuda_amp:
+                    with torch.amp.autocast("cuda", dtype=self.rerank_dtype):
+                        logits = self.rerank_model(**encoded, return_dict=True).logits.view(-1).float()
+                else:
+                    logits = self.rerank_model(**encoded, return_dict=True).logits.view(-1).float()
+                scores.extend(torch.sigmoid(logits).cpu().numpy().tolist())
+                del encoded, logits
+        if self.rerank_device.type == "cuda":
+            torch.cuda.empty_cache()
+
+        scored_by_opt: Dict[str, List[Dict[str, Any]]] = {k: [] for k in per_opt_cands}
+        for (letter, cand), sc in zip(pair_meta, scores):
+            cand["rerank_score"] = round(float(sc), 6)
+            if sc >= 0.25:
+                scored_by_opt[letter].append(cand)
+
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for letter, lst in scored_by_opt.items():
+            lst.sort(key=lambda x: x["rerank_score"], reverse=True)
+            if lst:
+                out[letter] = lst[:extra_top_k]
+        return out
 
     def record_keyword_trace(
         self,

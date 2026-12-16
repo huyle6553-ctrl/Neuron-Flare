@@ -182,23 +182,34 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-// Bảng chuyển đổi LaTeX -> Unicode 6 nhóm (phòng thủ khi người dùng dán trực tiếp LaTeX vào Web UI, 0 CDN)
+// Bảng chuyển đổi LaTeX -> Unicode đầy đủ 7 nhóm (phòng thủ khi người dùng dán trực tiếp LaTeX vào Web UI, 0 CDN)
 const LATEX_TO_UNICODE_UI = [
+  [/\\(?:text|mathrm|mathbf|mathit|operatorname)\s*\{([^{}]+)\}/g, "$1"],
+  [/(\d)\s*\\?\{\s*,\s*\\?\}\s*(\d)/g, "$1,$2"],
   [/\\mathbb\s*\{\s*N\s*\}/g, "ℕ"],
   [/\\mathbb\s*\{\s*Z\s*\}/g, "ℤ"],
   [/\\mathbb\s*\{\s*Q\s*\}/g, "ℚ"],
   [/\\mathbb\s*\{\s*R\s*\}/g, "ℝ"],
   [/\\mathbb\s*\{\s*C\s*\}/g, "ℂ"],
+  [/\\mathbb\s*\{\s*P\s*\}/g, "ℙ"],
+  [/\\mathbb\s*\{\s*H\s*\}/g, "ℍ"],
+  [/\\mathbb\s*\{\s*E\s*\}/g, "𝔼"],
   [/\^\s*\{\s*\\circ\s*\}/g, "°"],
   [/\^\s*\\circ(?![A-Za-z])/g, "°"],
   [/\\degree(?![A-Za-z])/g, "°"],
+  [/\\sqrt\s*\[3\]\s*\{([^{}]+)\}/g, "∛($1)"],
+  [/\\sqrt\s*\[4\]\s*\{([^{}]+)\}/g, "∜($1)"],
   [/\\sqrt\s*\{([^{}]+)\}/g, "√($1)"],
   [/\\sqrt(?![A-Za-z])/g, "√"],
   [/\\Leftrightarrow(?![A-Za-z])/g, "⇔"],
   [/\\leftrightarrow(?![A-Za-z])/g, "↔"],
   [/\\Rightarrow(?![A-Za-z])/g, "⇒"],
   [/\\rightarrow(?![A-Za-z])/g, "→"],
+  [/\\Leftarrow(?![A-Za-z])/g, "⇐"],
+  [/\\leftarrow(?![A-Za-z])/g, "←"],
   [/\\subseteq(?![A-Za-z])/g, "⊆"],
+  [/\\supseteq(?![A-Za-z])/g, "⊇"],
+  [/\\setminus(?![A-Za-z])/g, "∖"],
   [/\\emptyset(?![A-Za-z])/g, "∅"],
   [/\\varnothing(?![A-Za-z])/g, "∅"],
   [/\\varepsilon(?![A-Za-z])/g, "ε"],
@@ -207,28 +218,41 @@ const LATEX_TO_UNICODE_UI = [
   [/\\epsilon(?![A-Za-z])/g, "ε"],
   [/\\partial(?![A-Za-z])/g, "∂"],
   [/\\approx(?![A-Za-z])/g, "≈"],
+  [/\\propto(?![A-Za-z])/g, "∝"],
   [/\\subset(?![A-Za-z])/g, "⊂"],
+  [/\\supset(?![A-Za-z])/g, "⊃"],
   [/\\forall(?![A-Za-z])/g, "∀"],
   [/\\exists(?![A-Za-z])/g, "∃"],
   [/\\lambda(?![A-Za-z])/g, "λ"],
   [/\\varphi(?![A-Za-z])/g, "φ"],
   [/\\times(?![A-Za-z])/g, "×"],
   [/\\equiv(?![A-Za-z])/g, "≡"],
+  [/\\simeq(?![A-Za-z])/g, "≃"],
   [/\\notin(?![A-Za-z])/g, "∉"],
   [/\\wedge(?![A-Za-z])/g, "∧"],
   [/\\infty(?![A-Za-z])/g, "∞"],
   [/\\angle(?![A-Za-z])/g, "∠"],
-  [/\\Omega(?![A-Za-z])/g, "Ω"],
+  [/\\nabla(?![A-Za-z])/g, "∇"],
+  [/\\Gamma(?![A-Za-z])/g, "Γ"],
   [/\\Delta(?![A-Za-z])/g, "Δ"],
+  [/\\Theta(?![A-Za-z])/g, "Θ"],
+  [/\\Lambda(?![A-Za-z])/g, "Λ"],
+  [/\\Sigma(?![A-Za-z])/g, "Σ"],
+  [/\\Omega(?![A-Za-z])/g, "Ω"],
   [/\\omega(?![A-Za-z])/g, "ω"],
   [/\\theta(?![A-Za-z])/g, "θ"],
   [/\\alpha(?![A-Za-z])/g, "α"],
+  [/\\gamma(?![A-Za-z])/g, "γ"],
+  [/\\delta(?![A-Za-z])/g, "δ"],
+  [/\\sigma(?![A-Za-z])/g, "σ"],
   [/\\cdot(?![A-Za-z])/g, "·"],
+  [/\\prod(?![A-Za-z])/g, "∏"],
   [/\\lnot(?![A-Za-z])/g, "¬"],
   [/\\land(?![A-Za-z])/g, "∧"],
   [/\\perp(?![A-Za-z])/g, "⊥"],
   [/\\cong(?![A-Za-z])/g, "≅"],
   [/\\beta(?![A-Za-z])/g, "β"],
+  [/\\zeta(?![A-Za-z])/g, "ζ"],
   [/\\div(?![A-Za-z])/g, "÷"],
   [/\\neq(?![A-Za-z])/g, "≠"],
   [/\\leq(?![A-Za-z])/g, "≤"],
@@ -244,20 +268,28 @@ const LATEX_TO_UNICODE_UI = [
   [/\\phi(?![A-Za-z])/g, "φ"],
   [/\\eta(?![A-Za-z])/g, "η"],
   [/\\tau(?![A-Za-z])/g, "τ"],
+  [/\\rho(?![A-Za-z])/g, "ρ"],
+  [/\\psi(?![A-Za-z])/g, "ψ"],
+  [/\\Phi(?![A-Za-z])/g, "Φ"],
+  [/\\Psi(?![A-Za-z])/g, "Ψ"],
   [/\\pm(?![A-Za-z])/g, "±"],
+  [/\\mp(?![A-Za-z])/g, "∓"],
   [/\\ne(?![A-Za-z])/g, "≠"],
   [/\\le(?![A-Za-z])/g, "≤"],
   [/\\ge(?![A-Za-z])/g, "≥"],
+  [/\\ll(?![A-Za-z])/g, "≪"],
+  [/\\gg(?![A-Za-z])/g, "≫"],
   [/\\in(?![A-Za-z])/g, "∈"],
   [/\\to(?![A-Za-z])/g, "→"],
   [/\\pi(?![A-Za-z])/g, "π"],
   [/\\mu(?![A-Za-z])/g, "μ"],
+  [/\\Pi(?![A-Za-z])/g, "Π"],
 ];
 
 function _formatInlineMathTokens(escapedStr) {
   let s = escapedStr;
-  // 1. Chuyển LaTeX thô (nếu người dùng tự dán) sang Unicode 6 nhóm
-  if (s.includes("\\") || s.includes("^")) {
+  // 1. Chuyển LaTeX thô (nếu người dùng tự dán) sang Unicode 7 nhóm
+  if (s.includes("\\") || s.includes("^") || s.includes("{")) {
     for (const [pat, rep] of LATEX_TO_UNICODE_UI) {
       s = s.replace(pat, rep);
     }
@@ -276,17 +308,13 @@ function _formatInlineMathTokens(escapedStr) {
     .replace(/(^|[\s(\[=≈,;:])\+-\s+(?=[A-Za-z0-9(])/g, "$1± ")
     .replace(/\b([A-Za-z])\+-(?=[A-Za-z0-9(])/g, "$1 ± ")
     .replace(/(^|[\s(\[=≈,;:])\+-(?=\d|[A-Za-z(])/g, "$1±");
-  // 3. Chỉ số trên kiểu 10^-8, 10^{-8}, (1-p)^n, 2^n, x^2
-  s = s.replace(/(\d+|\)|[A-Za-zηεμΩλΔωφθαβτ])\^\{(-?[A-Za-z0-9+\-]+)\}/g, "$1<sup>$2</sup>");
-  s = s.replace(/(\d+|\)|[A-Za-zηεμΩλΔωφθαβτ])\^(-?\d+|[nmk])\b/g, "$1<sup>$2</sup>");
-  // 4. Chỉ số dưới dạng R_{eff}, T_{MTBF}, R_eff, T_MTBF, T_B, T_S, V_OD, E_1, n_2
-  s = s.replace(/\b([A-Za-zηεμΩλΔωφθαβτ])_\{([A-Za-z0-9]+)\}/g, "$1<sub>$2</sub>");
-  s = s.replace(
-    /\b([RTVIFPLZCEnpP])_(MTBF|MTTF|eff|max|min|avg|nom|ref|in|out|th|prop|slot|bit|frame|trans|OD|B|S|e|b|d|0|1|2|3)\b/g,
-    "$1<sub>$2</sub>"
-  );
-  // Dạng T_B / T_S viết dính quen thuộc trong đề mẫu (TB, TS cạnh = hoặc /)
-  s = s.replace(/\bT(B|S)\b(?=\s*[=≈/,\)])/g, "T<sub>$1</sub>");
+  // 3. Chỉ số trên tổng quát kiểu 10^-8, 10^{-8}, (1-p)^n, x^(a+b), 2^n, x^2
+  s = s.replace(/(\d+|\)|[A-Za-zηεμΩλΔωφθαβγδεστπρ])\^\{([^{}]+)\}/g, "$1<sup>$2</sup>");
+  s = s.replace(/(\d+|\)|[A-Za-zηεμΩλΔωφθαβγδεστπρ])\^\(([^()]{1,20})\)/g, "$1<sup>$2</sup>");
+  s = s.replace(/(\d+|\)|[A-Za-zηεμΩλΔωφθαβγδεστπρ])\^(-?\d+|[A-Za-z])\b/g, "$1<sup>$2</sup>");
+  // 4. Chỉ số dưới tổng quát cho MỌI tên biến toán/kỹ thuật (`P_err`, `f_cut`, `η_sys`, `T_3.5`, `X_{abc}`...)
+  s = s.replace(/\b([A-Za-zηεμΩλΔωφθαβγδεστπρ])_\{([^{}]+)\}/g, "$1<sub>$2</sub>");
+  s = s.replace(/\b([A-Za-zηεμΩλΔωφθαβγδεστπρ])_([A-Za-z0-9.]{1,8})\b/g, "$1<sub>$2</sub>");
   return s;
 }
 
@@ -305,13 +333,13 @@ function formatMathHtml(rawText) {
     return `@@MATHFRAC${idx}@@`;
   };
 
-  // 1. LaTeX \frac{A}{B} hoặc \dfrac{A}{B}
-  s = s.replace(/\\d?frac\{([^{}]+)\}\{([^{}]+)\}/g, (_, num, den) => stashFrac(num, den));
+  // 1. LaTeX \frac{A}{B} hoặc \dfrac{A}{B} / \tfrac{A}{B}
+  s = s.replace(/\\[dtc]?frac\{([^{}]+)\}\{([^{}]+)\}/g, (_, num, den) => stashFrac(num, den));
 
-  // 2. Công thức hiệu suất đóng gói dạng `m(1-p)^n / n` hoặc `(m(1-p)^n) / (n)`
+  // 2. Phân số tổng quát dạng `(tử số)/(mẫu số)` (không ảnh hưởng đơn vị như `kbit/s` hay `Đúng/Sai`)
   s = s.replace(
-    /\(?\s*(m\s*\(\s*1\s*[-–−]\s*p\s*\)\s*\^?\s*\{?n\}?)\s*\)?\s*\/\s*\(?\s*(n)\s*\)?\b/g,
-    (_, num, den) => stashFrac(num, den)
+    /\(([^()]{2,48})\)\s*\/\s*\(([^()]{1,48})\)/g,
+    (full, num, den) => (/[0-9=+\-×·^_]/.test(num + den) ? stashFrac(num, den) : full)
   );
 
   // 3. Phân số có mẫu trong ngoặc sau `=` / `≈`, VD: `T_MTBF = n / (v · R)` hoặc `f = 1 / (2 · π · R · C)`
@@ -464,7 +492,7 @@ async function refreshHealth() {
       ? "100% OFFLINE"
       : "Local Mode";
     document.getElementById("paramBadge").textContent =
-      `Tham số: ${pb.total_system_billion}B / ${pb.budget_limit_billion}B (${pb.within_7b_rule ? "Đạt <= 7B" : "Vượt"})`;
+      `${pb.total_system_billion}B / ${pb.budget_limit_billion}B ${pb.within_7b_rule ? "✓" : "⚠️"}`;
     document.getElementById("backendBadge").textContent =
       `Backend: ${data.llm_backend || "auto"}`;
 
@@ -2372,6 +2400,5 @@ document.querySelectorAll(".copy-btn").forEach((btn) => {
   });
 });
 
-// Khởi động lần đầu
+// Khởi động lần đầu (chế độ thi tối giản chỉ nạp health)
 refreshHealth();
-loadDocumentsCatalog();

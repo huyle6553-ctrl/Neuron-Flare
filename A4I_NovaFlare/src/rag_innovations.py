@@ -190,14 +190,41 @@ _NATURAL_MULTI_RE = re.compile(
 _TF_VALUE_RE = re.compile(r"^(?:đúng|sai|true|false)$", re.IGNORECASE)
 
 
+# Nhận diện ràng buộc số lượng đáp án tường minh (exact_k) trong câu Chọn nhiều đáp án
+_EXACT_K_WORD_MAP: Dict[str, int] = {
+    "2": 2, "hai": 2, "two": 2,
+    "3": 3, "ba": 3, "three": 3,
+    "4": 4, "bốn": 4, "bon": 4, "four": 4,
+}
+_EXACT_K_RE = re.compile(
+    r"(?:chọn(?:\s+đúng|\s+chính\s+xác|\s+ra)?\s+|có\s+(?:đúng\s+)?|select(?:\s+exactly)?\s+|choose(?:\s+exactly)?\s+)"
+    r"([234]|hai|ba|bốn|bon|two|three|four)\s+"
+    r"(?:đáp\s+án|phương\s+án|ý(?:\s+đúng)?|phát\s+biểu|lựa\s+chọn|nhận\s+định|câu(?:\s+đúng)?|answers?|options?|choices?)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_exact_k(question: str) -> Optional[int]:
+    """
+    Trích động ràng buộc số lượng đáp án cần chọn `exact_k` (VD: 'Chọn 2 đáp án' -> 2, 'Chọn 3 ý đúng' -> 3).
+    Trả về `None` nếu đề không chỉ rõ số lượng cố định.
+    """
+    if not question:
+        return None
+    m = _EXACT_K_RE.search(question)
+    if not m:
+        return None
+    return _EXACT_K_WORD_MAP.get(m.group(1).strip().lower())
+
+
 def detect_question_mode(
     question: str,
     options: Optional[Dict[str, str]] = None,
 ) -> str:
     """
     Nhận diện chuẩn xác 1 trong 3 dạng câu hỏi của AI4Industry Challenge 2026:
-      - 'true_false'   : Câu Đúng/Sai (có tag '(Đúng/sai)' hoặc chỉ có 2 phương án A/B)
-      - 'multi_choice' : Câu Chọn nhiều đáp án (có tag '(Chọn nhiều đáp án)' hoặc cấu trúc 'những/các ... nào')
+      - 'true_false'   : Câu Đúng/Sai (chỉ khi tiêu đề ghi Đúng/Sai HOẶC có đúng 2 phương án Đúng/Sai thực sự)
+      - 'multi_choice' : Câu Chọn nhiều đáp án (tag tường minh, có `exact_k >= 2`, hoặc cấu trúc 'những/các ... nào')
       - 'single_choice': Câu Chọn 1 đáp án truyền thống (mặc định)
     """
     q_str = (question or "").strip()
@@ -226,8 +253,11 @@ def detect_question_mode(
     if _EXPLICIT_SINGLE_RE.search(q_str):
         return "single_choice"
 
-    # 3. Tag tường minh '(Chọn nhiều đáp án)' hoặc câu chữ số nhiều rõ ràng
+    # 3. Tag tường minh '(Chọn nhiều đáp án)', có ràng buộc số lượng exact_k >= 2, hoặc câu chữ số nhiều rõ ràng
     if _EXPLICIT_MULTI_RE.search(q_str):
+        return "multi_choice"
+    ek = extract_exact_k(q_str)
+    if ek is not None and ek >= 2:
         return "multi_choice"
     if _NATURAL_MULTI_RE.search(q_str):
         return "multi_choice"
@@ -328,8 +358,9 @@ def get_router_hint(q_type: str) -> str:
             "(lớp OSI, truy nhập bus, tốc độ, khoảng cách, mã hóa, cấu trúc khung) của đúng đối tượng được hỏi."
         ),
         "CALCULATION_FORMULA": (
-            "LƯU Ý (Công thức & Số liệu): Kiểm tra kỹ từng con số, số mũ, đơn vị đo (Ω, mA, V, kbit/s, m, AWG) "
-            "và điều kiện áp dụng trong bảng/công thức tài liệu."
+            "LƯU Ý (Công thức & Số liệu — Nguyên lý Vật lý & Đơn vị SI): "
+            "1) Kiểm tra đủ mọi ràng buộc vật lý và điều kiện biên đồng thời trong đề (nếu có nhiều giới hạn đồng thời, lấy min/max đúng bản chất trước khi trừ overhead/tỉ lệ). "
+            "2) Quy đổi đồng nhất mọi đại lượng về chuẩn SI trước khi tính toán và đối chiếu chính xác số mũ/đơn vị đo với A, B, C, D."
         ),
         "TROUBLESHOOT_SCENARIO": (
             "LƯU Ý (Chẩn đoán sự cố): Phân tích nguyên nhân gốc theo từng lớp OSI "
@@ -583,6 +614,10 @@ _SAFE_MATH_FUNCS = {
     "min": min,
     "max": max,
     "pow": pow,
+    "sum": sum,
+    "len": len,
+    "int": int,
+    "float": float,
     "sqrt": math.sqrt,
     "log": math.log,
     "log2": math.log2,
@@ -593,11 +628,389 @@ _SAFE_MATH_FUNCS = {
     "sin": math.sin,
     "cos": math.cos,
     "tan": math.tan,
+    "asin": math.asin,
+    "acos": math.acos,
+    "atan": math.atan,
+    "degrees": math.degrees,
+    "radians": math.radians,
+    "gcd": math.gcd,
+    "comb": math.comb,
+    "perm": math.perm,
 }
 _SAFE_MATH_CONSTS = {
     "pi": math.pi,
     "e": math.e,
 }
+
+
+def safe_exec_math_script(
+    code: str,
+    timeout_sec: float = 0.5,
+    max_nodes: int = 256,
+) -> Optional[Dict[str, Any]]:
+    """
+    Sandbox thực thi kịch bản toán học Python 1–10 dòng cô lập 100% bằng trình diễn giải AST thuần (+0.000B):
+      - Chỉ cho phép gán biến (`x = ...`), toán tử số học/bitwise (`+ - * / // % ** ^ & | << >>`),
+        hằng số/hàm `math.*` và `min/max/abs/round/pow/sum` trong whitelist.
+      - TUYỆT ĐỐI cấm `import`, `open`, truy cập thuộc tính ngoài `math.*`, vòng lặp, lambda, dunder.
+      - Áp đặt giới hạn số nút AST (`<= 256`) và thời gian thực thi (`<= 0.5s`).
+      - Trả về `{"vars": {tên_biến: float}, "results": [float, ...], "final_value": float | None}`.
+    """
+    import time as _time
+
+    if not code or not isinstance(code, str):
+        return None
+
+    # Làm sạch markdown code fence & chuẩn hóa dấu toán học cơ bản
+    lines_clean: List[str] = []
+    for raw_ln in code.replace("\r\n", "\n").splitlines():
+        ln = raw_ln.strip()
+        if not ln or ln.startswith("#") or ln.startswith("```"):
+            continue
+        if re.match(r"^(?:import|from)\s+math\b", ln):
+            continue
+        if re.match(r"^(?:import|from)\s+", ln):
+            return None
+        ln = ln.replace("×", "*").replace("·", "*").replace("−", "-").replace("–", "-")
+        # Bóc lời gọi `print(...)` thành biểu thức thuần để lấy giá trị
+        m_pr = re.match(r"^print\s*\((.+)\)$", ln)
+        if m_pr:
+            ln = m_pr.group(1).strip()
+        if "0x" not in ln.lower() and "^" in ln and "xor" not in code.lower():
+            ln = re.sub(r"(?<=[\d\)])\s*\^\s*(?=[-+\d\(])", "**", ln)
+        lines_clean.append(ln)
+
+    if not lines_clean or len(lines_clean) > 16:
+        return None
+    script_src = "\n".join(lines_clean)
+    if len(script_src) > 1200:
+        return None
+
+    try:
+        tree = ast.parse(script_src, mode="exec")
+    except SyntaxError:
+        return None
+
+    deadline = _time.perf_counter() + max(timeout_sec, 0.05)
+    node_count = 0
+    env: Dict[str, Any] = dict(_SAFE_MATH_CONSTS)
+    ordered_values: List[float] = []
+
+    def _check_budget() -> None:
+        nonlocal node_count
+        node_count += 1
+        if node_count > max_nodes:
+            raise ValueError("AST node budget exceeded")
+        if _time.perf_counter() > deadline:
+            raise TimeoutError("Math sandbox timeout")
+
+    def _eval_expr(node: ast.AST) -> Any:
+        _check_budget()
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                return node.value
+            raise ValueError("Disallowed constant type")
+        if isinstance(node, ast.Name):
+            if node.id.startswith("__"):
+                raise ValueError("Disallowed dunder")
+            if node.id in env:
+                return env[node.id]
+            raise ValueError(f"Undefined variable: {node.id}")
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "math"
+            and node.attr in _SAFE_MATH_CONSTS
+        ):
+            return _SAFE_MATH_CONSTS[node.attr]
+        if isinstance(node, (ast.Tuple, ast.List)):
+            return [_eval_expr(elt) for elt in node.elts]
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARY_OPS:
+            val = _eval_expr(node.operand)
+            if isinstance(node.op, ast.Invert):
+                return int(_SAFE_UNARY_OPS[type(node.op)](int(val)))
+            return _SAFE_UNARY_OPS[type(node.op)](val)
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BIN_OPS:
+            left = _eval_expr(node.left)
+            right = _eval_expr(node.right)
+            if isinstance(node.op, ast.Pow):
+                if abs(float(right)) > 1000:
+                    raise ValueError("Exponent out of safe bounds")
+            if isinstance(node.op, (ast.BitXor, ast.BitAnd, ast.BitOr, ast.LShift, ast.RShift)):
+                if isinstance(node.op, ast.LShift) and abs(int(right)) > 64:
+                    raise ValueError("Bit shift out of bounds")
+                return int(_SAFE_BIN_OPS[type(node.op)](int(left), int(right)))
+            return _SAFE_BIN_OPS[type(node.op)](left, right)
+        if isinstance(node, ast.IfExp):
+            cond = _eval_expr(node.test)
+            return _eval_expr(node.body if cond else node.orelse)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            lv = _eval_expr(node.left)
+            rv = _eval_expr(node.comparators[0])
+            op = node.ops[0]
+            cmp_map = {
+                ast.Lt: operator.lt, ast.LtE: operator.le,
+                ast.Gt: operator.gt, ast.GtE: operator.ge,
+                ast.Eq: operator.eq, ast.NotEq: operator.ne,
+            }
+            if type(op) in cmp_map:
+                return cmp_map[type(op)](lv, rv)
+            raise ValueError("Disallowed compare op")
+        if isinstance(node, ast.Call):
+            fn_name: Optional[str] = None
+            if isinstance(node.func, ast.Name):
+                fn_name = node.func.id
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "math"
+            ):
+                fn_name = node.func.attr
+            if fn_name in _SAFE_MATH_FUNCS and not node.keywords:
+                args = [_eval_expr(a) for a in node.args]
+                return _SAFE_MATH_FUNCS[fn_name](*args)
+            raise ValueError(f"Disallowed call: {fn_name}")
+        raise ValueError(f"Disallowed AST expr: {type(node).__name__}")
+
+    def _collect_floats(val: Any) -> List[float]:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fv = float(val)
+            return [fv] if (not math.isnan(fv) and not math.isinf(fv)) else []
+        if isinstance(val, (list, tuple)):
+            out: List[float] = []
+            for item in val:
+                out.extend(_collect_floats(item))
+            return out
+        return []
+
+    user_vars: Dict[str, float] = {}
+    try:
+        for stmt in tree.body:
+            _check_budget()
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                tgt = stmt.targets[0]
+                val = _eval_expr(stmt.value)
+                if isinstance(tgt, ast.Name) and not tgt.id.startswith("__"):
+                    env[tgt.id] = val
+                    flts = _collect_floats(val)
+                    if len(flts) == 1:
+                        user_vars[tgt.id] = flts[0]
+                    ordered_values.extend(flts)
+                elif isinstance(tgt, ast.Tuple) and isinstance(val, list) and len(tgt.elts) == len(val):
+                    for sub_t, sub_v in zip(tgt.elts, val):
+                        if not isinstance(sub_t, ast.Name) or sub_t.id.startswith("__"):
+                            raise ValueError("Disallowed tuple target")
+                        env[sub_t.id] = sub_v
+                        flts = _collect_floats(sub_v)
+                        if len(flts) == 1:
+                            user_vars[sub_t.id] = flts[0]
+                        ordered_values.extend(flts)
+                else:
+                    raise ValueError("Disallowed assign target")
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                var_name = stmt.target.id
+                if var_name not in env or type(stmt.op) not in _SAFE_BIN_OPS:
+                    raise ValueError("Disallowed augassign")
+                val = _SAFE_BIN_OPS[type(stmt.op)](env[var_name], _eval_expr(stmt.value))
+                env[var_name] = val
+                flts = _collect_floats(val)
+                if len(flts) == 1:
+                    user_vars[var_name] = flts[0]
+                ordered_values.extend(flts)
+            elif isinstance(stmt, ast.Expr):
+                val = _eval_expr(stmt.value)
+                ordered_values.extend(_collect_floats(val))
+            else:
+                raise ValueError(f"Disallowed statement: {type(stmt).__name__}")
+    except Exception:
+        return None
+
+    if not ordered_values and not user_vars:
+        return None
+    final_val = ordered_values[-1] if ordered_values else None
+    return {
+        "vars": user_vars,
+        "results": ordered_values,
+        "final_value": final_val,
+    }
+
+
+# ==============================================================================
+# 2C. ĐỐI CHIẾU SỐ HỌC HẬU KIỂM (DETERMINISTIC NUMERIC ALIGNMENT — +0.000B)
+# ==============================================================================
+
+_SI_UNIT_SCALE_MAP: Dict[str, float] = {
+    "gbit/s": 1e9, "gbps": 1e9, "ghz": 1e9, "gb": 1e9, "gω": 1e9,
+    "mbit/s": 1e6, "mbps": 1e6, "mhz": 1e6, "mb": 1e6, "mω": 1e6,
+    "kbit/s": 1e3, "kbps": 1e3, "khz": 1e3, "kb": 1e3, "kω": 1e3, "km": 1e3, "kv": 1e3, "kw": 1e3,
+    "bit/s": 1.0, "bps": 1.0, "hz": 1.0, "ω": 1.0, "ohm": 1.0, "m": 1.0, "v": 1.0, "a": 1.0, "w": 1.0, "s": 1.0, "giây": 1.0,
+    "ms": 1e-3, "mv": 1e-3, "ma": 1e-3, "mw": 1e-3, "mm": 1e-3,
+    "cm": 1e-2,
+    "μs": 1e-6, "µs": 1e-6, "us": 1e-6, "μa": 1e-6, "µa": 1e-6, "μm": 1e-6, "µm": 1e-6,
+    "ns": 1e-9,
+    "ps": 1e-12,
+    "%": 1e-2,
+    "phút": 60.0, "giờ": 3600.0, "ngày": 86400.0, "tháng": 2592000.0, "năm": 31536000.0,
+}
+
+_NUM_QUANTITY_RE = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"([-+]?(?:\d{1,3}(?:\.\d{3}){2,}|\d+(?:[.,]\d+)?))"
+    r"(?:\s*(?:[×x*·]\s*10\s*\^\s*([-+]?\d{1,2})|[eE]([-+]?\d{1,2}))|\s*\^\s*([-+]?\d{1,2}))?"
+    r"(?:\s*(%|Gbit/s|Mbit/s|kbit/s|bit/s|Gbps|Mbps|kbps|bps|GHz|MHz|kHz|Hz|GΩ|MΩ|kΩ|Ω|ohm|km|cm|mm|μm|µm|m\b|kV|mV|V\b|mA|μA|µA|A\b|kW|mW|W\b|ms|μs|µs|us|ns|ps|s\b|dBm|dB|năm|tháng|ngày|giờ|phút|giây))?",
+    re.IGNORECASE,
+)
+
+
+def _parse_general_number(raw: str) -> Optional[float]:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    # Dấu chấm phân tách hàng nghìn kiểu Việt/Châu Âu (`300.000.000` hoặc `1.200.000`)
+    if re.fullmatch(r"[-+]?\d{1,3}(?:\.\d{3}){2,}", s):
+        s = s.replace(".", "")
+    else:
+        s = s.replace(",", ".")
+    try:
+        v = float(s)
+        return None if (math.isnan(v) or math.isinf(v)) else v
+    except ValueError:
+        return None
+
+
+def extract_numeric_quantities(text: str) -> List[Tuple[float, float]]:
+    """
+    Trích xuất toàn bộ đại lượng số từ văn bản toán/kỹ thuật, trả về danh sách cặp `(raw_value, si_scaled_value)`:
+      - Chuẩn hóa `,` -> `.`, phân tách hàng nghìn `300.000.000`, ký hiệu khoa học `a × 10^k`, `10^k`, `1e-6`.
+      - Quy đổi hệ số đơn vị SI (`k=10^3, M=10^6, G=10^9, m=10^-3, μ=10^-6, %=10^-2`, `phút/giờ/ngày`).
+    """
+    if not text:
+        return []
+    # Loại bỏ chỉ số biến dính số (`n_1`, `E_2`, `T_3.5`, `C_1`) để không trích nhầm chỉ số thành giá trị số!
+    cleaned = re.sub(r"\b[A-Za-zηεμΩ]_[A-Za-z0-9.]+", " VAR ", text)
+    out: List[Tuple[float, float]] = []
+    for m in _NUM_QUANTITY_RE.finditer(cleaned):
+        base = _parse_general_number(m.group(1))
+        if base is None:
+            continue
+        exp_sci = m.group(2) or m.group(3)
+        exp_pow = m.group(4)
+        if exp_sci is not None:
+            val = base * (10.0 ** int(exp_sci))
+        elif exp_pow is not None:
+            if abs(int(exp_pow)) > 18:
+                continue
+            val = base ** int(exp_pow)
+        else:
+            val = base
+        unit_raw = (m.group(5) or "").strip().lower()
+        scale = _SI_UNIT_SCALE_MAP.get(unit_raw, 1.0)
+        si_val = val * scale
+        if not math.isnan(si_val) and not math.isinf(si_val):
+            out.append((val, si_val))
+    return out
+
+
+def _numbers_match_rel(a: float, b: float, rel_tol: float = 0.01) -> bool:
+    if a == b:
+        return True
+    denom = max(abs(a), abs(b), 1e-15)
+    return (abs(a - b) / denom) < rel_tol
+
+
+def align_answer_with_options_numerically(
+    computed_values: List[float],
+    options: Dict[str, str],
+    computed_text: str = "",
+    rel_tol: float = 0.01,
+) -> Optional[Tuple[str, str]]:
+    """
+    Đối chiếu Số học Hậu kiểm tất định (Deterministic Numeric Alignment — ZERO hardcoding):
+      - Tập hợp các giá trị số tính được (từ Python Sandbox và/hoặc dòng `KET_QUA:` của CoT).
+      - So khớp với đại lượng số (kể cả đã quy đổi đơn vị SI & `%`) trong 4 phương án A/B/C/D với sai số tương đối < 1%.
+      - Nếu DUY NHẤT 1 phương án khớp hoàn toàn về mặt số học -> trả về `(letter, explanation)` để tự động chốt đúng!
+    """
+    target_pairs: List[Tuple[float, float]] = []
+    if computed_text:
+        target_pairs.extend(extract_numeric_quantities(computed_text))
+    for v in computed_values:
+        if isinstance(v, (int, float)) and not math.isnan(v) and not math.isinf(v):
+            target_pairs.append((float(v), float(v)))
+
+    if not target_pairs or not options:
+        return None
+
+    # Khử trùng lặp các giá trị mục tiêu gần giống nhau (< 0.1%)
+    dedup_targets: List[Tuple[float, float]] = []
+    for raw_t, si_t in target_pairs:
+        if not any(_numbers_match_rel(si_t, x_si, 0.001) and _numbers_match_rel(raw_t, x_raw, 0.001) for x_raw, x_si in dedup_targets):
+            dedup_targets.append((raw_t, si_t))
+
+    matched_letters: List[Tuple[str, int, float]] = []
+    for letter in ("A", "B", "C", "D"):
+        opt_txt = options.get(letter, "")
+        if not opt_txt:
+            continue
+        opt_pairs = extract_numeric_quantities(opt_txt)
+        if not opt_pairs:
+            continue
+
+        # Đếm bao nhiêu số trong phương án khớp (< rel_tol) với tập mục tiêu (so cả raw lẫn SI-scaled!)
+        hits = 0
+        best_err = 1.0
+        for o_raw, o_si in opt_pairs:
+            opt_hit = False
+            for t_raw, t_si in dedup_targets:
+                for a, b in ((o_si, t_si), (o_raw, t_raw), (o_si, t_raw), (o_raw, t_si)):
+                    denom = max(abs(a), abs(b), 1e-15)
+                    err = abs(a - b) / denom
+                    if err < rel_tol:
+                        opt_hit = True
+                        if err < best_err:
+                            best_err = err
+            if opt_hit:
+                hits += 1
+
+        # Yêu cầu MỌI số chính trong phương án đều khớp (tránh khớp 1 nửa cặp giá trị `(E_1, E_2)` hoặc `(C_max, V_max)`!)
+        if hits == len(opt_pairs) and hits >= 1:
+            matched_letters.append((letter, hits, best_err))
+
+    if len(matched_letters) == 1:
+        win_letter, n_hits, err = matched_letters[0]
+        return (
+            win_letter,
+            f"Đối chiếu số học hậu kiểm khớp tuyệt đối phương án {win_letter} ({n_hits} đại lượng, sai số {err * 100:.2f}% < 1%).",
+        )
+    # Trường hợp giáo trình làm tròn số nguyên (sai số 1%–3%) nhưng phương án gần nhất bỏ xa mọi phương án khác (>= 5x)
+    if not matched_letters and rel_tol <= 0.015:
+        loose_candidates: List[Tuple[str, int, float]] = []
+        for letter in ("A", "B", "C", "D"):
+            opt_txt = options.get(letter, "")
+            if not opt_txt:
+                continue
+            opt_pairs = extract_numeric_quantities(opt_txt)
+            if not opt_pairs:
+                continue
+            max_err = 0.0
+            for o_raw, o_si in opt_pairs:
+                per_val_best = min(
+                    abs(a - b) / max(abs(a), abs(b), 1e-15)
+                    for t_raw, t_si in dedup_targets
+                    for a, b in ((o_si, t_si), (o_raw, t_raw), (o_si, t_raw), (o_raw, t_si))
+                )
+                if per_val_best > max_err:
+                    max_err = per_val_best
+            loose_candidates.append((letter, len(opt_pairs), max_err))
+        loose_candidates.sort(key=lambda x: x[2])
+        if len(loose_candidates) >= 2:
+            best_l, best_n, best_e = loose_candidates[0]
+            second_e = loose_candidates[1][2]
+            if best_e <= 0.03 and second_e >= max(best_e * 5.0, 0.15):
+                return (
+                    best_l,
+                    f"Đối chiếu số học hậu kiểm khớp làm tròn phương án {best_l} ({best_n} đại lượng, sai số {best_e * 100:.2f}%, vượt xa phương án kế {second_e * 100:.1f}%).",
+                )
+    return None
 
 
 def safe_eval_math_expression(expr: str, max_len: int = 180) -> Optional[float]:

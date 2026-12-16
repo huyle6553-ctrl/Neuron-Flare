@@ -3,19 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>A4I NovaFlare — Nền tảng RAG + 2D MathOCR Kỹ Thuật Công Nghiệp (5.23B Offline)</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261216_quickpaste3" />
+  <title>A4I NovaFlare — Trắc Nghiệm Kỹ Thuật Offline</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261216_exam_minimal" />
 </head>
-<body>
+<body class="exam-minimal">
   <header class="topbar">
     <div class="brand">
       <div class="brand-logo" aria-hidden="true">NF</div>
       <div>
         <div class="brand-title-row">
           <h1>A4I NovaFlare</h1>
-          <span class="version-chip">v2.1 • Exam &amp; Multimodal Ready</span>
         </div>
-        <p>AI4Industry Challenge 2026 • Hybrid RAG + Qwen3-4B + 2D MathOCR (5.23B &lt; 7.0B) • 100% Offline</p>
+        <p>Trắc Nghiệm Kỹ Thuật Công Nghiệp • 100% Offline • &lt;= 7.0B</p>
       </div>
     </div>
 
@@ -26,17 +25,17 @@
         <button id="themeToggleBtn" class="btn-icon btn-theme" type="button" title="Đổi giao diện Sáng / Tối">☀️ Sáng</button>
       </div>
       <div class="status-pills" id="statusPills">
-        <span class="pill pill-offline" id="offlineBadge">Offline: Đang kiểm tra...</span>
-        <span class="pill pill-safe" id="paramBadge">Tham số: 5.23B / 7.0B</span>
-        <span class="pill pill-accent" id="backendBadge">Backend: --</span>
-        <span class="pill" id="gpuBadge">GPU/VRAM: Đang kiểm tra...</span>
-        <span class="pill" id="chunkBadge">Chỉ mục: -- chunks</span>
+        <span class="pill pill-offline" id="offlineBadge">100% OFFLINE</span>
+        <span class="pill pill-safe" id="paramBadge">5.23B / 7.0B</span>
+        <span class="pill pill-accent hidden" id="backendBadge">Backend: --</span>
+        <span class="pill hidden" id="gpuBadge">GPU/VRAM: --</span>
+        <span class="pill hidden" id="chunkBadge">Chỉ mục: -- chunks</span>
       </div>
     </div>
   </header>
 
   <main class="container">
-    <nav class="tabs" role="tablist">
+    <nav class="tabs hidden" role="tablist" aria-hidden="true">
       <button class="tab-btn active" data-tab="tab-qa" role="tab">1. Trắc Nghiệm Kỹ Thuật (Exam)</button>
       <button class="tab-btn" data-tab="tab-chat" role="tab">2. Trợ Lý Doanh Nghiệp (Chat)</button>
       <button class="tab-btn" data-tab="tab-batch" role="tab">3. Chấm Đề &amp; Nộp Bài (CSV/JSON)</button>
@@ -45,21 +44,16 @@
     </nav>
 
     <!-- ====================================================================== -->
-    <!-- TAB 1: BỐ CỤC TỪ TRÊN XUỐNG — KHỐI 1 (NẠP ẢNH/FILE) → KHỐI 2 (CÂU HỎI) -->
+    <!-- GIAO DIỆN THI ĐẤU TỐI GIẢN — KHỐI 1 (DÁN TEXT/ẢNH/FILE) → KHỐI 2       -->
     <!-- ====================================================================== -->
     <section id="tab-qa" class="tab-panel active">
-      <!-- KHỐI 1 (TRÊN CÙNG): VÙNG NẠP ẢNH & FILE TÀI LIỆU HỢP NHẤT -->
+      <!-- KHỐI 1 (TRÊN CÙNG): NẠP NHANH TEXT / ẢNH / FILE ĐỀ THI -->
       <div id="unifiedDropZone" class="unified-dropzone card">
         <div class="dropzone-row">
           <div class="dropzone-info">
             <div class="dropzone-title">
-              <strong>Nạp nhanh Text Đề thi / Ảnh chụp (<kbd>Ctrl+V</kbd> ở bất kỳ đâu trên trang) hoặc File Đề thi</strong>
-              <span class="badge-zero-param">Text + 2D MathOCR • 100% Offline</span>
+              <strong>Dán nhanh Câu hỏi + Đáp án (Text / Ảnh <kbd>Ctrl+V</kbd>) hoặc Chọn File đề</strong>
             </div>
-            <p class="dropzone-sub">
-              <strong>Copy 1 phát cả Câu hỏi + A/B/C/D rồi bấm <kbd>Ctrl+V</kbd></strong> ở bất kỳ đâu (hoặc vào thẳng ô Câu hỏi) để tự phân vùng &amp; trả lời ngay!
-              Hỗ trợ thêm ảnh chụp <code>.png/.jpg/.webp</code> (<code>Win+Shift+S</code>, công thức LaTeX) và file <code>.docx</code>, <code>.pdf</code>, <code>.txt</code>, <code>.json</code>, <code>.csv</code>, <code>.xlsx</code>.
-            </p>
           </div>
           <div class="dropzone-actions">
             <input
@@ -68,45 +62,39 @@
               accept=".png,.jpg,.jpeg,.webp,.bmp,.docx,.pdf,.txt,.md,.json,.jsonl,.csv,.tsv,.xlsx"
               class="hidden"
             />
-            <button id="pasteClipboardBtn" class="btn btn-primary" type="button">📋 Dán Text / Ảnh (Ctrl+V)</button>
-            <button id="chooseUnifiedBtn" class="btn btn-secondary" type="button">📂 Chọn Ảnh / File đề</button>
-            <button id="clearUnifiedBtn" class="btn btn-secondary hidden" type="button">Xóa tệp</button>
-          </div>
-        </div>
-
-        <div class="dropzone-options-bar">
-          <label class="checkbox-row">
-            <input type="checkbox" id="autoSolveChk" checked />
-            <strong>Tự động phân vùng &amp; giải ngay sau khi dán Text / Ảnh / tải file</strong>
-          </label>
-          <div class="mode-inline">
-            <label for="modeSelect">Chế độ suy luận:</label>
-            <select id="modeSelect">
-              <option value="adaptive" selected>Adaptive (Khuyến nghị thi đấu — ~0.8s/câu)</option>
-              <option value="accurate">Accurate (Đầy đủ CoT tiếng Việt + Cross-Check)</option>
-              <option value="fast">Fast (Siêu tốc 1-Token)</option>
-            </select>
+            <button id="pasteClipboardBtn" class="btn btn-primary btn-sm" type="button">📋 Dán Clipboard</button>
+            <button id="chooseUnifiedBtn" class="btn btn-secondary btn-sm" type="button">📂 Chọn Ảnh / File</button>
+            <button id="clearUnifiedBtn" class="btn btn-secondary btn-sm hidden" type="button">Xóa tệp</button>
           </div>
         </div>
 
         <!-- Ô DÁN NHANH TEXT (CTRL+V 1 PHÁT CẢ CÂU HỎI + ĐÁP ÁN → TỰ SINH Ô DƯỚI & TRẢ LỜI NGAY) -->
         <div class="quick-text-paste-panel">
-          <div class="quick-text-paste-head">
-            <label for="quickTextPasteBox" class="quick-text-paste-label">
-              ⚡ <strong>Ô Dán Nhanh Câu Hỏi + Đáp Án (Text):</strong> Bấm vào ô dưới rồi nhấn <kbd>Ctrl+V</kbd> — hệ thống tự phân vùng Câu hỏi &amp; A/B/C/D xuống dưới và trả lời ngay!
-            </label>
-            <div class="btn-group">
-              <button id="quickTextSplitOnlyBtn" class="btn btn-secondary btn-sm" type="button">🔄 Chỉ phân vùng</button>
-              <button id="quickTextSolveBtn" class="btn btn-primary btn-sm" type="button">⚡ Phân vùng &amp; Giải ngay</button>
-              <button id="quickTextClearBtn" class="btn btn-secondary btn-sm" type="button">Xóa ô dán</button>
-            </div>
-          </div>
           <textarea
             id="quickTextPasteBox"
             class="quick-text-paste-box"
-            rows="3"
-            placeholder="Dán (Ctrl+V) nguyên 1 câu hoặc nhiều câu kèm A. B. C. D. (hoặc A / B / C / D copy từ web thi) vào đây... Hệ thống tự tách xuống dưới & giải ngay lập tức! (Mẹo: dán câu mới sẽ tự thay thế câu cũ, không cần xóa tay)"
+            rows="2"
+            placeholder="Dán (Ctrl+V) 1 phát cả Câu hỏi + A/B/C/D vào đây (hoặc nhấn Ctrl+V ảnh chụp đề ở bất kỳ đâu trên trang) — hệ thống tự phân vùng & trả lời ngay..."
           ></textarea>
+          <div class="quick-text-paste-foot">
+            <label class="checkbox-row">
+              <input type="checkbox" id="autoSolveChk" checked />
+              <span>Tự động giải ngay</span>
+            </label>
+            <div class="mode-inline">
+              <label for="modeSelect">Chế độ:</label>
+              <select id="modeSelect">
+                <option value="adaptive" selected>Adaptive (Khuyến nghị)</option>
+                <option value="accurate">Accurate (Đầy đủ CoT)</option>
+                <option value="fast">Fast (Siêu tốc)</option>
+              </select>
+            </div>
+            <div class="btn-group">
+              <button id="quickTextSplitOnlyBtn" class="btn btn-secondary btn-sm" type="button">Chỉ tách</button>
+              <button id="quickTextSolveBtn" class="btn btn-primary btn-sm" type="button">⚡ Tách &amp; Giải ngay</button>
+              <button id="quickTextClearBtn" class="btn btn-secondary btn-sm" type="button">Xóa ô dán</button>
+            </div>
+          </div>
         </div>
 
         <div id="unifiedStatusPanel" class="unified-preview hidden">
@@ -185,7 +173,7 @@
 
       <!-- KHỐI 2B: TRƯỜNG HỢP 1 CÂU HỎI (HOẶC NHẬP TAY) -->
       <div id="singleQaWorkspace" class="single-workspace">
-        <div class="quick-demo-bar">
+        <div class="quick-demo-bar hidden" aria-hidden="true">
           <span class="quick-label">Tình huống mẫu nhanh:</span>
           <button class="chip-btn" type="button" data-demo="troubleshoot">Sự cố SCADA VLAN / PLC</button>
           <button class="chip-btn" type="button" data-demo="compare">So sánh INTERBUS vs CAN</button>
@@ -198,8 +186,8 @@
         <div class="grid-two">
           <div class="card">
             <div class="card-header">
-              <h2>Câu Hỏi &amp; Các Phương Án Lựa Chọn</h2>
-              <span class="hint-tag" id="tabHintTag">Gõ từ khóa → nhấn <kbd>Tab</kbd> hoặc Click gợi ý</span>
+              <h2>Câu Hỏi &amp; Phương Án</h2>
+              <span class="hint-tag" id="tabHintTag"><kbd>Ctrl+Enter</kbd> để giải lại</span>
             </div>
 
             <div class="autocomplete-box">
@@ -207,8 +195,8 @@
                 <div id="ghostBackdrop" class="ghost-backdrop" aria-hidden="true"></div>
                 <textarea
                   id="questionInput"
-                  rows="4"
-                  placeholder="Nhập câu hỏi hoặc dán thẳng 1 phát cả bộ Câu hỏi + A/B/C/D (Ctrl+V) để tự phân vùng & trả lời ngay..."
+                  rows="3"
+                  placeholder="Nhập câu hỏi hoặc dán (Ctrl+V) cả bộ Câu hỏi + A/B/C/D..."
                 ></textarea>
               </div>
               <div id="suggestDropdown" class="suggest-dropdown hidden"></div>
@@ -259,19 +247,19 @@
 
           <div id="singleResultCard" class="card result-card">
             <div class="card-header">
-              <h2>Đáp Án Chốt &amp; Bằng Chứng Tài Liệu</h2>
-              <span class="latency-badge" id="latencyBadge">Chưa chạy</span>
+              <h2>Đáp Án &amp; Bằng Chứng</h2>
+              <span class="latency-badge" id="latencyBadge">Sẵn sàng</span>
             </div>
 
             <div id="dirtyResultNotice" class="dirty-notice hidden">
-              ⚠️ Bạn vừa sửa nội dung câu hỏi/đáp án — bấm <strong>[🔄 Cập nhật &amp; Giải lại]</strong> (hoặc <kbd>Ctrl+Enter</kbd>) để tính lại.
+              ⚠️ Bạn vừa sửa nội dung — bấm <strong>[🔄 Cập nhật &amp; Giải lại]</strong> (hoặc <kbd>Ctrl+Enter</kbd>).
             </div>
 
             <div id="resultLoadingOverlay" class="result-loading-overlay hidden" aria-live="polite">
               <div class="loading-box">
                 <span class="spinner spinner-lg" aria-hidden="true"></span>
-                <div class="loading-title" id="resultLoadingTitle">Đang cập nhật &amp; suy luận lại đáp án...</div>
-                <div class="indeterminate-bar" style="width:240px;">
+                <div class="loading-title" id="resultLoadingTitle">Đang suy luận đáp án...</div>
+                <div class="indeterminate-bar" style="width:220px;">
                   <div class="indeterminate-fill"></div>
                 </div>
               </div>
@@ -279,7 +267,7 @@
 
             <div id="resultBodyWrap" class="result-body-wrap">
               <div id="emptyResultState" class="empty-state">
-                Dán ảnh đề thi bằng <kbd>Ctrl+V</kbd>, tải lên file <code>.docx</code>/<code>.pdf</code> hoặc nhập câu hỏi bên trái, sau đó bấm <strong>Suy Luận Đáp Án</strong> để xem đáp án chốt, xác suất từng phương án và trích dẫn giáo trình gốc.
+                Dán Text / Ảnh đề thi (<kbd>Ctrl+V</kbd>) hoặc chọn file ở khung trên để hệ thống tự tách &amp; chốt đáp án ngay.
               </div>
 
               <div id="resultContent" class="hidden">
@@ -288,10 +276,10 @@
                 <div class="answer-banner">
                   <div class="answer-circle" id="answerLetter">A</div>
                   <div class="answer-meta">
-                    <div class="answer-label" id="answerModeTitle">Đáp án hệ thống lựa chọn</div>
+                    <div class="answer-label" id="answerModeTitle">Đáp án hệ thống chọn</div>
                     <div class="answer-selected-text" id="answerFullText"></div>
                     <div class="reasoning-box">
-                      <strong>Giải thích kỹ thuật:</strong>
+                      <strong>Giải thích:</strong>
                       <p id="reasoningText"></p>
                     </div>
                   </div>
@@ -302,12 +290,12 @@
 
                 <!-- VÒNG PHẢN HỒI CÓ KIỂM DUYỆT (HẠNG MỤC 4) -->
                 <div class="feedback-bar">
-                  <button id="saveKeywordTraceBtn" class="btn btn-secondary btn-sm" type="button">✓ Lưu kinh nghiệm từ khóa</button>
+                  <button id="saveKeywordTraceBtn" class="btn btn-secondary btn-sm" type="button">✓ Lưu từ khóa</button>
                   <button id="flagWrongBtn" class="btn btn-danger-outline btn-sm" type="button">⚑ Đánh dấu sai</button>
                   <span id="feedbackStatusText" class="feedback-status"></span>
                 </div>
 
-                <h3 class="sub-heading" style="margin-top:14px;">Top Ngữ Cảnh Sách Truy Xuất (GPU vectors.pt + BM25 + Reranker + ±1)</h3>
+                <h3 class="sub-heading" style="margin-top:12px;">Bằng Chứng Giáo Trình (Top RAG)</h3>
                 <div id="citationsList" class="citations-list"></div>
               </div>
             </div>
@@ -316,10 +304,8 @@
       </div>
     </section>
 
-    <!-- ====================================================================== -->
-    <!-- TAB 2: TRỢ LÝ KỸ THUẬT DOANH NGHIỆP (ENTERPRISE FREE-FORM CHAT)        -->
-    <!-- ====================================================================== -->
-    <section id="tab-chat" class="tab-panel">
+    <!-- CÁC TAB PHỤ ĐƯỢC ẨN HOÀN TOÀN ĐỂ TẬP TRUNG 100% VÀO THI TRẮC NGHIỆM -->
+    <section id="tab-chat" class="tab-panel hidden" aria-hidden="true">
       <div class="quick-demo-bar">
         <span class="quick-label">Câu hỏi mẫu kỹ sư nhà máy:</span>
         <button class="chip-btn" type="button" data-chat="So sánh nhiệt độ làm việc, kiểu bộ nối và nguồn cấp của Industrial Ethernet (Synergetic) với Ethernet văn phòng theo Bảng 4.12?">Industrial Ethernet vs Văn phòng</button>
@@ -361,7 +347,7 @@
     <!-- ====================================================================== -->
     <!-- TAB 3: CHẤM BỘ ĐỀ & NỘP BÀI PHÒNG THI (ĐA ĐỊNH DẠNG CSV/JSON/XLSX/DOCX)-->
     <!-- ====================================================================== -->
-    <section id="tab-batch" class="tab-panel">
+    <section id="tab-batch" class="tab-panel hidden" aria-hidden="true">
       <div class="card">
         <div class="card-header">
           <h2>Chấm Đề Tự Động &amp; Xuất Bài Nộp Phòng Thi (DOCX / JSON / JSONL / CSV / TSV / XLSX)</h2>
@@ -392,7 +378,7 @@
     <!-- ====================================================================== -->
     <!-- TAB 4: KHO TRI THỨC DOANH NGHIỆP (UPLOAD PDF/DOCX/MD + RE-INGEST)      -->
     <!-- ====================================================================== -->
-    <section id="tab-docs" class="tab-panel">
+    <section id="tab-docs" class="tab-panel hidden" aria-hidden="true">
       <div class="grid-two">
         <div class="card">
           <div class="card-header">
@@ -429,7 +415,7 @@
     <!-- ====================================================================== -->
     <!-- TAB 5: HỆ THỐNG & CHỐT DOCKER (A30 / L40S PRE-FLIGHT DASHBOARD)        -->
     <!-- ====================================================================== -->
-    <section id="tab-docker" class="tab-panel">
+    <section id="tab-docker" class="tab-panel hidden" aria-hidden="true">
       <div class="grid-two">
         <div class="card">
           <div class="card-header">
@@ -490,6 +476,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=20261216_quickpaste3"></script>
+  <script src="/static/app.js?v=20261216_exam_minimal"></script>
 </body>
 </html>
