@@ -565,9 +565,10 @@ def normalize_math_and_ocr_text(text: str) -> str:
     )
     s = re.sub(r"(\d,\d+)\s+%", r"\1%", s)
 
-    # 4. Chuẩn hóa chỉ số dưới phổ biến bị tách khoảng trắng (R eff -> R_eff, n min -> n_min, T B -> T_B, T S -> T_S, V OD -> V_OD, T MTBF -> T_MTBF)
+    # 4. Chuẩn hóa chỉ số dưới phổ biến bị tách khoảng trắng hoặc dính liền (R eff -> R_eff, Cmax/C max -> C_max, Vmax/V max -> V_max, n min -> n_min...)
     s = re.sub(r"\bR[\s_\-]*eff\b", "R_eff", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b([nNTtVvRrIi])\s+(min|max|avg|nom)\b", r"\1_\2", s)
+    s = re.sub(r"\b([CcVvRrNnTtIi])\s+(min|max|avg|nom)\b", r"\1_\2", s)
+    s = re.sub(r"\b([CVnNR])(max|min|eff)\b(?=\s*[=≈<>≤≥?\-–−\d]|$)", r"\1_\2", s)
     s = re.sub(r"\bT[\s_\-]*MTBF(?:\^[A-Za-z0-9]+)?\b", "T_MTBF", s)
     s = re.sub(r"\bT[\s_\-]*MTTF(?:\^[A-Za-z0-9]+)?\b", "T_MTTF", s)
     s = re.sub(r"\bT\s+(prop|slot|bit|frame|trans)\b", r"T_\1", s, flags=re.IGNORECASE)
@@ -577,12 +578,26 @@ def normalize_math_and_ocr_text(text: str) -> str:
     # Gọn dấu phẩy kép (kể cả có khoảng trắng) bị OCR sinh ra (`66,,00%` / `57 , ,66%` -> `57,66%`)
     s = re.sub(r"(\d)\s*,\s*,+\s*(\d)", r"\1,\2", s)
 
-    # 5. Chuẩn hóa đơn vị tốc độ/thời gian/điện trở (tự tách dính số+đơn vị như `640,0kbit/s` -> `640,0 kbit/s`)
+    # 5. Chuẩn hóa đơn vị tốc độ/thời gian/điện trở (tự tách dính số+đơn vị & sửa `Mbil/s`, `Mbius`, `Mbitls`, `kbil/s`, `kbitls`)
+    def _si_bit_pfx(raw_pfx: Optional[str]) -> str:
+        return {"k": "k", "m": "M", "g": "G"}.get((raw_pfx or "").lower(), "")
+
+    s = re.sub(
+        r"(\d)\s*([kMG])?(?:bit[lI1i]s|bil\s*/\s*s|bi[uU]s|bitl\s*/\s*s|bit\s*/\s*5|abt\s*/\s*s)\b",
+        lambda m: f"{m.group(1)} {_si_bit_pfx(m.group(2))}bit/s",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        r"\b([kMG])?(?:bit[lI1i]s|bil\s*/\s*s|bi[uU]s|bitl\s*/\s*s|bit\s*/\s*5|abt\s*/\s*s)\b",
+        lambda m: f"{_si_bit_pfx(m.group(1))}bit/s",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"\b([kMG])bits\b", lambda m: f"{_si_bit_pfx(m.group(1))}bit/s", s, flags=re.IGNORECASE)
     s = re.sub(r"(\d)\s*([kMG]?bit)\s*/\s*s\b", r"\1 \2/s", s, flags=re.IGNORECASE)
     s = re.sub(r"\b([kMG]?bit)\s*/\s*s\b", r"\1/s", s, flags=re.IGNORECASE)
-    s = re.sub(r"(\d)\s*(k|M|G)?bit[lI1]s\b", lambda m: f"{m.group(1)} {m.group(2) or ''}bit/s", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b(k|M|G)?bit[lI1]s\b", lambda m: f"{m.group(1) or ''}bit/s", s, flags=re.IGNORECASE)
-    s = re.sub(r"\b([kMG])?bit\s+s\b", lambda m: f"{m.group(1) or ''}bit/s", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b([kMG])?bit\s+s\b", lambda m: f"{_si_bit_pfx(m.group(1))}bit/s", s, flags=re.IGNORECASE)
     s = re.sub(r"(\d)\s*µs\b", r"\1 μs", s)
     s = re.sub(r"(\d)\s*us\b", r"\1 μs", s)
     s = s.replace("Ω", "Ω")
@@ -701,14 +716,14 @@ def normalize_math_and_ocr_text(text: str) -> str:
             s,
         )
 
-    # 7b. Sửa khai báo tham số bị đọc nhầm `?` hoặc `-` thành `=` (VD: `p ? 10`, `m ? 8 bit`, `n_1 - 11 bit`, `n_2 ? 20 bit`)
+    # 7b. Sửa khai báo tham số bị đọc nhầm `?` hoặc `-` thành `=` (VD: `p ? 10`, `m ? 8 bit`, `H ? 250 kHz`, `n_1 - 11 bit`, `n_2 ? 20 bit`)
     s = re.sub(
-        r"\b([pmnERTVlv](?:_\d|\d)?)\s*\?\s*(\d+(?:[.,]\d+)?)",
+        r"\b([pmnERTVlvHCBfX](?:_[A-Za-z0-9]+|\d)?)\s*\?\s*(\d+(?:[.,]\d+)?)",
         r"\1 = \2",
         s,
     )
     s = re.sub(
-        r"\b([pmnERTVlv](?:_\d|\d)?)\s*[-–]\s*(\d+(?:[.,]\d+)?)\s*(bit|byte|m\b|km\b|kbit/s|Mbit/s|Hz|kHz|MHz|Ω|V|mA|μs|ms)",
+        r"\b([pmnERTVlvHCBfX](?:_[A-Za-z0-9]+|\d)?)\s*[-–]\s*(\d+(?:[.,]\d+)?)\s*(bit|byte|m\b|km\b|[kMG]?bit/s|Hz|kHz|MHz|GHz|Ω|V|mA|μs|ms)",
         r"\1 = \2 \3",
         s,
         flags=re.IGNORECASE,
@@ -1826,6 +1841,134 @@ class OfflineImageExtractor:
         return cv2.cvtColor(stretched, cv2.COLOR_GRAY2BGR)
 
     @staticmethod
+    def deskew_by_projection(
+        img_bgr: Any,
+        angle_range: float = 18.0,
+        coarse_step: float = 1.0,
+        fine_half_window: float = 1.5,
+        fine_step: float = 0.25,
+        draft_width: int = 600,
+    ) -> Tuple[float, Dict[str, float]]:
+        """
+        Auto-Deskew bằng Horizontal Projection Profile (tối đa hóa phương sai chiếu ngang — 100% OpenCV CPU, +0.000B):
+          - Không phụ thuộc polygon của `RapidOCR-Det` (vốn hay trả 0° trên ảnh nền tối/chụp nghiêng điện thoại).
+          - Từ ảnh đã khử ám màu + kênh L sau CLAHE, thu nhỏ bản nháp về chiều rộng `~600px`,
+            tạo bản đồ cạnh Canny + |Sobel Y| làm nổi các dòng chữ, xóa 3% mép biên ngoài (tránh khung ảnh 0°)
+            và đặt vào khung vuông cố định `(diag, diag)` để tổng năng lượng cạnh bất biến ở mọi góc xoay.
+          - Quét vòng thô `[-18°, +18°]` bước `1.0°`, vòng tinh `[best - 1.5°, best + 1.5°]` bước `0.25°`.
+          - Tính `score = np.var(np.sum(rotated_edges, axis=1))` (đạt cực đại duy nhất khi các dòng chữ nằm ngang).
+          - Trả về `(best_angle, stats)` theo đúng chiều của `cv2.getRotationMatrix2D` -> không bao giờ xoay ngược!
+        """
+        import cv2
+        import numpy as np
+
+        if img_bgr is None or img_bgr.size == 0:
+            return 0.0, {"score_0": 0.0, "score_best": 0.0, "gain_ratio": 1.0}
+
+        h0, w0 = img_bgr.shape[:2]
+        if h0 < 32 or w0 < 32:
+            return 0.0, {"score_0": 0.0, "score_best": 0.0, "gain_ratio": 1.0}
+
+        # 1. Lấy kênh độ sáng L (sau khi ảnh đã khử ám màu & CLAHE) và thu nhỏ về ~600px
+        if img_bgr.ndim == 3:
+            gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)[:, :, 0]
+        else:
+            gray = img_bgr
+
+        scale = float(draft_width) / max(w0, 1)
+        if scale < 0.98 or scale > 1.05:
+            dw = max(int(round(w0 * scale)), 64)
+            dh = max(int(round(h0 * scale)), 64)
+            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
+            gray_s = cv2.resize(gray, (dw, dh), interpolation=interp)
+        else:
+            gray_s = gray.copy()
+            dh, dw = gray_s.shape[:2]
+
+        # 2. Bản đồ cạnh Canny + Sobel Y làm nổi rõ hàng chữ
+        blur = cv2.GaussianBlur(gray_s, (3, 3), 0)
+        med_v = float(np.median(blur))
+        lo_c = max(20, int(0.45 * med_v)) if med_v > 60 else 35
+        hi_c = max(80, int(1.35 * med_v)) if med_v > 60 else 120
+        canny = cv2.Canny(blur, lo_c, hi_c)
+
+        sobel_y = np.abs(cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3))
+        sy_max = float(np.max(sobel_y))
+        if sy_max > 1.0:
+            sobel_u8 = np.clip((sobel_y / sy_max) * 255.0, 0.0, 255.0).astype(np.uint8)
+            _, sobel_bin = cv2.threshold(sobel_u8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            edges = cv2.bitwise_or(canny, sobel_bin)
+        else:
+            edges = canny
+
+        # Xóa 3% viền mép ngoài để khung ảnh / viền chụp ở 0° không tạo đỉnh giả
+        my = max(4, int(round(dh * 0.03)))
+        mx = max(4, int(round(dw * 0.03)))
+        if dh > 2 * my + 16 and dw > 2 * mx + 16:
+            edges[:my, :] = 0
+            edges[-my:, :] = 0
+            edges[:, :mx] = 0
+            edges[:, -mx:] = 0
+
+        if int(np.count_nonzero(edges)) < 40:
+            return 0.0, {"score_0": 0.0, "score_best": 0.0, "gain_ratio": 1.0}
+
+        # 3. Đặt vào khung vuông cố định `(diag, diag)` bảo toàn tổng năng lượng cạnh ở mọi góc xoay
+        diag = int(math.ceil(math.hypot(dw, dh))) + 4
+        canvas = np.zeros((diag, diag), dtype=np.uint8)
+        y_off = (diag - dh) // 2
+        x_off = (diag - dw) // 2
+        canvas[y_off : y_off + dh, x_off : x_off + dw] = edges
+        center = (diag / 2.0, diag / 2.0)
+
+        def _proj_score(ang: float) -> float:
+            if abs(ang) < 1e-6:
+                rot = canvas
+            else:
+                mat = cv2.getRotationMatrix2D(center, ang, 1.0)
+                rot = cv2.warpAffine(
+                    canvas,
+                    mat,
+                    (diag, diag),
+                    flags=cv2.INTER_NEAREST,
+                    borderMode=cv2.BORDER_CONSTANT,
+                    borderValue=0,
+                )
+            row_sums = np.sum(rot, axis=1, dtype=np.float64)
+            return float(np.var(row_sums))
+
+        score_0 = _proj_score(0.0)
+        best_angle = 0.0
+        best_score = score_0
+
+        # Vòng thô: [-18°, +18°] bước 1.0°
+        n_coarse = int(round((2.0 * angle_range) / coarse_step)) + 1
+        for i in range(n_coarse):
+            ang = -angle_range + i * coarse_step
+            sc = _proj_score(ang)
+            if sc > best_score:
+                best_score = sc
+                best_angle = ang
+
+        # Vòng tinh: [best_angle - 1.5°, best_angle + 1.5°] bước 0.25°
+        fine_lo = max(-angle_range, best_angle - fine_half_window)
+        fine_hi = min(angle_range, best_angle + fine_half_window)
+        n_fine = int(round((fine_hi - fine_lo) / fine_step)) + 1
+        for i in range(n_fine):
+            ang = fine_lo + i * fine_step
+            sc = _proj_score(ang)
+            if sc > best_score:
+                best_score = sc
+                best_angle = ang
+
+        gain_ratio = (best_score / score_0) if score_0 > 1e-6 else 1.0
+        return round(float(best_angle), 2), {
+            "score_0": round(score_0, 2),
+            "score_best": round(best_score, 2),
+            "gain_ratio": round(gain_ratio, 4),
+        }
+
+    @staticmethod
     def _estimate_deskew_angle(raw_boxes: List[Any]) -> float:
         """
         Mô-đun 1 (Auto-Deskew): Tính góc nghiêng trung vị (`median_angle` theo độ) từ 2 cạnh dài
@@ -2268,8 +2411,9 @@ class OfflineImageExtractor:
 
     def _read_binary_bitstring_3x(self, crop_bgr: Any) -> Optional[str]:
         """
-        Đọc chính xác chuỗi bit nhị phân dài (>= 5 ký tự gồm `0`/`1`) bằng cách phóng đại 3× (`INTER_CUBIC`),
-        giữ nguyên khoảng cách nét (KHÔNG erode) và chạy `RapidOCR-Rec` để không mất bit (`01111101` != `0111101`).
+        Đọc chính xác chuỗi bit nhị phân dài (>= 5 ký tự gồm `0`/`1`) bằng cách phóng đại 3× (`INTER_CUBIC`)
+        kèm dãn ngang nhẹ (`fx=3.8, fy=2.6`, viền dọc mảnh 4px, viền ngang rộng 24px) để PP-OCRv4 CTC
+        không nén dính các nét `11111` liền nhau thành mất bit (`01111101` != `0111101`).
         """
         import cv2
 
@@ -2280,10 +2424,10 @@ class OfflineImageExtractor:
             return None
         up3 = cv2.resize(
             crop_bgr,
-            (max(cw * 3, 1), max(ch * 3, 1)),
+            (max(int(round(cw * 3.8)), 1), max(int(round(ch * 2.6)), 1)),
             interpolation=cv2.INTER_CUBIC,
         )
-        padded = cv2.copyMakeBorder(up3, 12, 12, 18, 18, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+        padded = cv2.copyMakeBorder(up3, 4, 4, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255))
         try:
             rec_out, _ = self._rec_engine(padded)
             if rec_out and rec_out[0]:
@@ -2453,75 +2597,51 @@ class OfflineImageExtractor:
 
         with self._lock:
             if self._det_engine is not None and self._vietocr_predictor is not None:
-                # Mô-đun 2 (Self-Verifying Auto-Deskew 2 vòng — trị triệt để ảnh nghiêng 10°–14°):
-                # Vòng 1: Detect sơ bộ góc nghiêng từ các dòng chữ dài trên ảnh đã khử ám màu.
-                # Nếu |angle_before| >= 0.8° -> xoay thẳng mở rộng khung, chạy RapidOCR-Det vòng 2,
-                # tự kiểm tra chiều xoay (nếu |angle_after| >= |angle_before| lập tức đảo dấu `-angle` từ ảnh gốc!)
-                # và tinh chỉnh 1 nhịp nếu góc dư vẫn >= 1.0° để bảo đảm |angle_after| < 1.0° trước khi gom dòng!
-                pre_boxes, _ = self._det_engine(work_bgr)
-                pre_boxes = list(pre_boxes or [])
-                angle_before = self._estimate_deskew_angle(pre_boxes)
-                if abs(angle_before) < 0.8 and img_meta.get("dark_mode_inverted"):
-                    orig_pre_boxes, _ = self._det_engine(orig_resized_bgr)
-                    orig_ang = self._estimate_deskew_angle(list(orig_pre_boxes or []))
-                    if abs(orig_ang) >= 0.8:
-                        angle_before = orig_ang
-
+                # Auto-Deskew bằng Horizontal Projection Profile (100% OpenCV CPU, không phụ thuộc polygon RapidOCR-Det!):
+                # Quét thô [-18°..+18°] bước 1.0° -> quét tinh ±1.5° bước 0.25° trên bản nháp ~600px của kênh L sau CLAHE.
+                # Nếu |best_angle| >= 0.8° -> xoay thẳng ảnh đầy đủ độ phân giải (mở rộng canvas) TRƯỚC khi chạy RapidOCR-Det!
+                best_angle, proj_stats = self.deskew_by_projection(orig_resized_bgr)
                 chosen_angle = 0.0
-                residual_angle = angle_before
                 was_deskewed = False
 
-                if 0.8 <= abs(angle_before) <= 25.0:
-                    work_unrot = work_bgr
-                    orig_unrot = orig_resized_bgr
+                if abs(best_angle) >= 0.8:
                     edge_px = np.concatenate(
-                        [orig_unrot[0, :, :], orig_unrot[-1, :, :], orig_unrot[:, 0, :], orig_unrot[:, -1, :]],
+                        [
+                            orig_resized_bgr[0, :, :],
+                            orig_resized_bgr[-1, :, :],
+                            orig_resized_bgr[:, 0, :],
+                            orig_resized_bgr[:, -1, :],
+                        ],
                         axis=0,
                     )
                     med_edge = np.median(edge_px, axis=0)
                     orig_border_val = (int(med_edge[0]), int(med_edge[1]), int(med_edge[2]))
 
-                    # Thử chiều dương `+angle_before`
-                    w_pos = self._rotate_image_bound(work_unrot, angle_before, border_value=(255, 255, 255))
-                    b_pos, _ = self._det_engine(w_pos)
-                    b_pos = list(b_pos or [])
-                    ang_pos = self._estimate_deskew_angle(b_pos) if b_pos else 90.0
+                    work_bgr = self._rotate_image_bound(
+                        work_bgr, best_angle, border_value=(255, 255, 255)
+                    )
+                    orig_resized_bgr = self._rotate_image_bound(
+                        orig_resized_bgr, best_angle, border_value=orig_border_val
+                    )
+                    h_img, w_img = work_bgr.shape[:2]
+                    chosen_angle = best_angle
+                    was_deskewed = True
+                    logger.info(
+                        "Auto-Deskew (Projection Profile): best_angle=%.2f° (gain=%.2fx) trên '%s'",
+                        best_angle,
+                        proj_stats.get("gain_ratio", 1.0),
+                        filename,
+                    )
 
-                    best_w, best_b, best_ang, best_res = w_pos, b_pos, angle_before, ang_pos
+                # Chạy RapidOCR-Det trên ảnh ĐÃ xoay thẳng
+                pre_boxes, _ = self._det_engine(work_bgr)
+                pre_boxes = list(pre_boxes or [])
+                residual_angle = self._estimate_deskew_angle(pre_boxes)
 
-                    # Tự kiểm tra chiều xoay: nếu góc dư không giảm (`|angle_after| >= |angle_before|`), lập tức đảo dấu `-angle` từ ảnh gốc!
-                    if abs(ang_pos) >= abs(angle_before) or not b_pos:
-                        w_neg = self._rotate_image_bound(work_unrot, -angle_before, border_value=(255, 255, 255))
-                        b_neg, _ = self._det_engine(w_neg)
-                        b_neg = list(b_neg or [])
-                        ang_neg = self._estimate_deskew_angle(b_neg) if b_neg else 90.0
-                        if abs(ang_neg) < abs(best_res) and b_neg:
-                            best_w, best_b, best_ang, best_res = w_neg, b_neg, -angle_before, ang_neg
-
-                    # Nếu cả 2 chiều đều cải thiện tốt hơn ảnh gốc -> chấp nhận; nếu góc dư vẫn >= 1.0° thì xoay tinh chỉnh 1 nhịp từ ảnh gốc
-                    if best_b and abs(best_res) < abs(angle_before):
-                        if 1.0 <= abs(best_res) <= 10.0:
-                            for sign in (1.0, -1.0):
-                                cand_ang = best_ang + sign * best_res
-                                w_ref = self._rotate_image_bound(work_unrot, cand_ang, border_value=(255, 255, 255))
-                                b_ref, _ = self._det_engine(w_ref)
-                                b_ref = list(b_ref or [])
-                                ang_ref = self._estimate_deskew_angle(b_ref) if b_ref else 90.0
-                                if b_ref and abs(ang_ref) < abs(best_res):
-                                    best_w, best_b, best_ang, best_res = w_ref, b_ref, cand_ang, ang_ref
-                                    if abs(best_res) < 1.0:
-                                        break
-                        work_bgr = best_w
-                        orig_resized_bgr = self._rotate_image_bound(
-                            orig_unrot, best_ang, border_value=orig_border_val
-                        )
-                        h_img, w_img = work_bgr.shape[:2]
-                        pre_boxes = best_b
-                        chosen_angle = best_ang
-                        residual_angle = best_res
-                        was_deskewed = True
-
+                img_meta["deskew_method"] = "projection_profile"
                 img_meta["deskew_angle_deg"] = round(chosen_angle, 2)
+                img_meta["deskew_best_angle_raw"] = round(best_angle, 2)
+                img_meta["deskew_gain_ratio"] = proj_stats.get("gain_ratio", 1.0)
                 img_meta["deskew_residual_deg"] = round(residual_angle, 2)
 
                 # Phát hiện các ô badge hình vuông màu sáng trên ảnh ĐÃ xoay thẳng
@@ -2892,14 +3012,20 @@ class OfflineImageExtractor:
 
                                             s = _BINARY_TOKEN_RE.sub(_repl_bin, s)
 
-                            # Bảo vệ 2: Dòng chỉ gồm số + đơn vị đo đơn giản (`10 Ω`, `20 Ω`, `1000 Ω`) không chứa từ tiếng Việt ->
-                            # đọc bằng RapidOCR-Rec phóng đại 2× để giữ đúng chữ số & ký hiệu Ω (tránh lỗi VietOCR đọc `Ω` thành `Q`/`O`/`2`)
+                            # Bảo vệ 2: Dòng thuần số/biến + đơn vị đo (VD `10 Ω`, `1000 Ω`, `C_max = 1,5 Mbit/s`, `V_max = 0,5 Mbit/s`)
+                            # không chứa chữ tiếng Việt -> đọc bằng RapidOCR-Rec phóng đại 2× để giữ sắc nét dấu `=`, dấu `,` thập phân và đơn vị!
                             elif (
                                 self._rec_engine is not None
                                 and not _VN_DIACRITIC_CHAR_RE.search(s)
-                                and re.fullmatch(
-                                    r"\s*(?:[A-Da-d]\s*[.):]?\s+)?\d+(?:[.,]\d+)?\s*[ΩΩQOCo0a-zA-Z/μµ%]{0,8}\s*",
-                                    s,
+                                and (
+                                    re.fullmatch(
+                                        r"\s*(?:[A-Da-d]\s*[.):]?\s+)?\d+(?:[.,]\d+)?\s*[ΩΩQOCo0a-zA-Z/μµ%]{0,8}\s*",
+                                        s,
+                                    )
+                                    or re.fullmatch(
+                                        r"\s*(?:[A-Da-d]\s*[.):]?\s+)?[A-Za-zη][A-Za-z0-9_ ]{0,8}\s*[=≈<>≤≥?\-–]?\s*\d+(?:[.,]\d+)?\s*[A-Za-z0-9/μµΩ%]{0,10}\s*",
+                                        s,
+                                    )
                                 )
                             ):
                                 try:
@@ -2917,8 +3043,10 @@ class OfflineImageExtractor:
                                         if r_u_txt and r_u_score >= 0.55 and re.search(r"\d", r_u_txt) and not _is_mfr_hallucination("", r_u_txt):
                                             # Bảo toàn nhãn A./B./C./D. nếu có
                                             lbl_m = re.match(r"^([A-Da-d]\s*[.):]\s*)", s)
-                                            r_u_body = re.sub(r"^[A-Da-d]\s*[.):]\s*", "", r_u_txt).strip()
-                                            if len(r_u_body) <= 24:
+                                            r_u_body = _normalize_rapid_for_fusion(
+                                                re.sub(r"^[A-Da-d]\s*[.):]\s*", "", r_u_txt).strip()
+                                            )
+                                            if len(r_u_body) <= 32:
                                                 s = f"{lbl_m.group(1) if lbl_m else ''}{r_u_body}"
                                 except Exception:
                                     pass
@@ -3077,6 +3205,10 @@ class OfflineImageExtractor:
         if not p.exists():
             raise FileNotFoundError(f"Không tìm thấy tệp hình ảnh: {p}")
         return self.extract_from_bytes(p.read_bytes(), filename=p.name)
+
+
+# Export hàm Auto-Deskew chiếu ngang (Horizontal Projection Profile) ở cấp module
+deskew_by_projection = OfflineImageExtractor.deskew_by_projection
 
 
 # ==============================================================================
@@ -3332,6 +3464,18 @@ def _repair_options_math_from_question_context(
                 flags=re.IGNORECASE,
             )
             opts_fixed[k] = val_ohm
+
+    # 0b. Chuẩn hóa dấu `-` (có khoảng trắng hai bên) -> `=` trong các phép gán `<biến> - <số dương> <đơn vị>`
+    # (VD `V_max - 0,5 Mbit/s`, `C_max - 1,5 Mbit/s`) khi câu hỏi hoặc phương án khác trong cùng câu dùng dấu `=`
+    has_eq_context = ("=" in q_fixed) or any("=" in v for v in opts_fixed.values())
+    if has_eq_context:
+        assign_dash_re = re.compile(
+            r"\b([A-Za-zηεμΩ](?:_[A-Za-z0-9.]+|[A-Za-z0-9]{0,4})?)\s+[-–−]\s+"
+            r"(\d+(?:[.,]\d+)?\s*(?:[kMG]?bit/s|kbps|Mbps|Gbps|bit|byte|Hz|kHz|MHz|GHz|Ω|m\b|km\b|ms|μs|ns|s\b|V|mV|A|mA|dB|%))",
+            re.IGNORECASE,
+        )
+        for k, val in list(opts_fixed.items()):
+            opts_fixed[k] = assign_dash_re.sub(r"\1 = \2", val)
 
     # 1. Trích xuất động mọi ký hiệu biến có chỉ số hoặc định danh toán học từ câu hỏi
     q_vars: List[str] = []
