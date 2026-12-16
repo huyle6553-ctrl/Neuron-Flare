@@ -402,6 +402,50 @@ body {
   min-width: 260px;
 }
 
+.quick-text-paste-panel {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-alt, #f8fafc);
+  border: 1.5px solid var(--accent, #1d4ed8);
+}
+
+.quick-text-paste-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.quick-text-paste-label {
+  font-size: 0.9rem;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.quick-text-paste-box {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.quick-text-paste-box:focus {
+  outline: none;
+  border-color: var(--accent, #1d4ed8);
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.18);
+}
+
 .unified-preview {
   display: flex;
   gap: 12px;

@@ -647,6 +647,10 @@ const pasteClipboardBtn = document.getElementById("pasteClipboardBtn");
 const chooseUnifiedBtn = document.getElementById("chooseUnifiedBtn");
 const clearUnifiedBtn = document.getElementById("clearUnifiedBtn");
 const autoSolveChk = document.getElementById("autoSolveChk");
+const quickTextPasteBox = document.getElementById("quickTextPasteBox");
+const quickTextSolveBtn = document.getElementById("quickTextSolveBtn");
+const quickTextSplitOnlyBtn = document.getElementById("quickTextSplitOnlyBtn");
+const quickTextClearBtn = document.getElementById("quickTextClearBtn");
 const unifiedStatusPanel = document.getElementById("unifiedStatusPanel");
 const unifiedSpinner = document.getElementById("unifiedSpinner");
 const unifiedLoadingBar = document.getElementById("unifiedLoadingBar");
@@ -702,6 +706,8 @@ function setSingleLoadingState(loading, message = "Đang cập nhật & suy lu�
   predictBtnEl.disabled = loading;
   applyEditedTextBtn.disabled = loading;
   applyAndSolveTextBtn.disabled = loading;
+  if (quickTextSolveBtn) quickTextSolveBtn.disabled = loading;
+  if (quickTextSplitOnlyBtn) quickTextSplitOnlyBtn.disabled = loading;
   if (loading) {
     predictBtnEl.textContent = "⏳ Đang suy luận...";
   } else if (isDirty) {
@@ -721,6 +727,7 @@ function resetUnifiedInput() {
   setRawTextDirty(false);
   unifiedFileInput.value = "";
   imageContextText.value = "";
+  if (quickTextPasteBox) quickTextPasteBox.value = "";
   qaImageThumb.removeAttribute("src");
   qaImageThumb.classList.add("hidden");
   unifiedStatusPanel.classList.add("hidden");
@@ -827,6 +834,7 @@ async function applyEditedTextFromBox(andSolve) {
       if (andSolve) {
         unifiedParseStatus.textContent = "✓ Đã cập nhật câu hỏi sạch • Đang giải lại ngay...";
         await runSinglePredict();
+        unifiedParseStatus.textContent = "✓ Đã cập nhật câu hỏi sạch & trả lời xong!";
       } else {
         unifiedParseStatus.textContent = "✓ Đã cập nhật sạch vào khung Câu hỏi & Phương án bên dưới.";
         markSingleDirty();
@@ -963,6 +971,7 @@ async function handleUnifiedFile(file) {
       if (autoSolveChk.checked) {
         unifiedParseStatus.textContent += " • Bước 2/2: Đang tự động suy luận...";
         await runSinglePredict();
+        unifiedParseStatus.textContent = "✓ Đã phân tách & trả lời xong!";
       } else {
         clearSingleDirty();
       }
@@ -1032,7 +1041,189 @@ unifiedDropZone.addEventListener("drop", (e) => {
   if (file) handleUnifiedFile(file);
 });
 
-// Dán ảnh Ctrl+V TOÀN CỤC (capture phase) trên Tab 1 — hỗ trợ cả clipboardData.items & clipboardData.files
+// Nhận diện nhanh đoạn text vừa dán có phải là trọn bộ Câu hỏi + Phương án (hoặc nhiều câu) hay không
+function looksLikeFullExamText(raw) {
+  const text = (raw || "").replace(/\r\n/g, "\n").trim();
+  if (text.length < 18) return false;
+
+  // 1) Nhiều câu hỏi liên tiếp (`Câu 1`, `Câu 2` / `Câu hỏi 1`, `Câu hỏi 2`)
+  const qHeaders = text.match(/(?:^|\n)\s*(?:Câu(?:\s+hỏi)?|Cau(?:\s+hoi)?|Question|Bài|Bai)\s*\d+\s*[.:)\-]/gi);
+  if (qHeaders && qHeaders.length >= 2) return true;
+
+  // 2) Nhãn đầu dòng chuẩn: A./A)/A:/(A)/[A]/Đáp án A và B./B)/B:/(B)/[B]/Đáp án B
+  const hasLineA =
+    /(?:^|\n)\s*(?:[O0o○●◎◉◯□▢■▪•·]\s+)?(?:(?:Đáp\s*án|Phương\s*án|Lựa\s*chọn)\s+)?(?:\(A\)|\[A\]|A\s*[.):\-])\s+\S/im.test(
+      text
+    );
+  const hasLineB =
+    /(?:^|\n)\s*(?:[O0o○●◎◉◯□▢■▪•·]\s+)?(?:(?:Đáp\s*án|Phương\s*án|Lựa\s*chọn)\s+)?(?:\(B\)|\[B\]|B\s*[.):\-])\s+\S/im.test(
+      text
+    );
+  if (hasLineA && hasLineB) return true;
+
+  // 3) Copy thẻ HTML web thi: chữ cái `A` đứng riêng 1 dòng, nội dung ở dòng ngay dưới
+  const hasSoloA = /(?:^|\n)\s*(?:\(A\)|\[A\]|A\s*[.):\-]?)\s*\n+\s*\S/im.test(text);
+  const hasSoloB = /(?:^|\n)\s*(?:\(B\)|\[B\]|B\s*[.):\-]?)\s*\n+\s*\S/im.test(text);
+  if (hasSoloA && hasSoloB) return true;
+
+  // 4) Inline 1 dòng chứa đủ A..D hoặc A. Đúng B. Sai
+  if (/\bA\s*[.):]\s+\S+.*\bB\s*[.):]\s+\S+.*\bC\s*[.):]\s+\S+.*\bD\s*[.):]\s+\S+/i.test(text)) return true;
+  if (/\bA\s*[.):]\s+(?:Đúng|Sai|True|False)\s+B\s*[.):]\s+(?:Đúng|Sai|True|False)\b/i.test(text)) return true;
+
+  // 5) Đánh số 1. 2. 3. 4. theo dòng
+  if (
+    /(?:^|\n)\s*1\s*[.):\-]\s+\S[\s\S]*\n\s*2\s*[.):\-]\s+\S[\s\S]*\n\s*3\s*[.):\-]\s+\S[\s\S]*\n\s*4\s*[.):\-]\s+\S/.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  // 6) Nhãn chữ cái không dấu chấm (`A ...`, `B ...`, `C ...`, `D ...`)
+  if (
+    /(?:^|\n)\s*A\s+\S+/m.test(text) &&
+    /(?:^|\n)\s*B\s+\S+/m.test(text) &&
+    /(?:^|\n)\s*C\s+\S+/m.test(text) &&
+    /(?:^|\n)\s*D\s+\S+/m.test(text)
+  ) {
+    return true;
+  }
+
+  // 7) Copy quiz web không nhãn: có dòng kết thúc `?` hoặc `:` + 2 dòng Đúng/Sai hoặc 4 dòng lựa chọn
+  const lines = text
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (lines.length >= 3) {
+    const qIdx = lines.findIndex((ln) => ln.endsWith("?") || ln.endsWith(":"));
+    if (qIdx >= 0) {
+      const after = lines.slice(qIdx + 1);
+      if (after.length === 4 && after.every((x) => x.length <= 220)) return true;
+      if (after.length === 2 && after.every((x) => /^(?:đúng|sai|true|false)\b/i.test(x))) return true;
+    }
+  }
+  return false;
+}
+
+// Dán 1 phát cả Câu hỏi + Đáp án dạng Text -> tự gọi /api/parse_text phân vùng & giải ngay!
+async function handlePastedExamText(rawText, andSolve) {
+  const txt = (rawText || "").trim();
+  if (!txt) return;
+
+  if (activeParseController) {
+    activeParseController.abort();
+  }
+  const mySeq = ++parseSequenceId;
+  const controller = new AbortController();
+  activeParseController = controller;
+  const timeoutId = setTimeout(() => controller.abort(), 20000);
+
+  attachedFileName = "pasted_text.txt";
+  qaImageThumb.classList.add("hidden");
+  qaImageThumb.removeAttribute("src");
+  attachedImageIsSupplementary = false;
+  attachSupplementaryImgChk.checked = false;
+  attachSupplementaryWrap.classList.add("hidden");
+  hasUserEditedSingle = false;
+  setRawTextDirty(false);
+
+  unifiedStatusPanel.classList.remove("hidden");
+  unifiedSpinner.classList.remove("hidden");
+  unifiedLoadingBar.classList.remove("hidden");
+  clearUnifiedBtn.classList.remove("hidden");
+  unifiedWarningPill.classList.add("hidden");
+  ocrIncompleteBanner.classList.add("hidden");
+  imageContextText.value = txt;
+  if (quickTextPasteBox && quickTextPasteBox.value !== txt) {
+    quickTextPasteBox.value = txt;
+  }
+  unifiedParseStatus.textContent = "Bước 1/2: Đang tự phân vùng Câu hỏi & Phương án từ văn bản vừa dán...";
+
+  try {
+    const res = await fetch("/api/parse_text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: txt }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (mySeq !== parseSequenceId) return;
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    if (mySeq !== parseSequenceId) return;
+
+    unifiedSpinner.classList.add("hidden");
+    unifiedLoadingBar.classList.add("hidden");
+    imageContextText.value = data.raw_text || txt;
+
+    const items = data.items || [];
+    const totalQ = Number(data.total_questions || items.length || 0);
+
+    if (totalQ >= 2) {
+      rawContextDetails.open = false;
+      ocrIncompleteBanner.classList.add("hidden");
+      unifiedWarningPill.classList.add("hidden");
+      unifiedParseStatus.textContent = `✓ Đã tự phân vùng văn bản vừa dán → Tách được ${totalQ} câu hỏi`;
+      enterMultiQuestionMode(items, "Văn bản vừa dán (Ctrl+V)", andSolve);
+    } else if (totalQ === 1) {
+      exitMultiWorkspace();
+      rawContextDetails.open = false;
+      ocrIncompleteBanner.classList.add("hidden");
+      unifiedWarningPill.classList.add("hidden");
+      const it = items[0];
+      questionInput.value = it.question || "";
+      ["A", "B", "C", "D"].forEach((k) => {
+        optInputs[k].value = (it.options && it.options[k]) || "";
+      });
+      setSingleQuestionMode(it.detected_mode || "auto");
+      currentGhostSuffix = "";
+      renderGhostText();
+      updateQuestionMathPreview();
+      suggestDropdown.classList.add("hidden");
+
+      if (it.warnings && it.warnings.length) {
+        unifiedWarningPill.textContent = it.warnings.join(" | ");
+        unifiedWarningPill.classList.remove("hidden");
+      }
+      if (andSolve) {
+        unifiedParseStatus.textContent = "✓ Đã tự phân vùng Câu hỏi & Đáp án • Bước 2/2: Đang trả lời ngay...";
+        await runSinglePredict();
+        unifiedParseStatus.textContent = "✓ Đã tự phân vùng & trả lời xong! (Dán câu mới vào ô trên để tiếp tục)";
+      } else {
+        unifiedParseStatus.textContent = "✓ Đã tự phân vùng sạch vào khung Câu hỏi & Phương án bên dưới.";
+        clearSingleDirty();
+      }
+    } else {
+      exitMultiWorkspace();
+      rawContextDetails.open = true;
+      ocrIncompleteBanner.classList.remove("hidden");
+      unifiedParseStatus.textContent = "Chưa nhận diện đủ nhãn phương án A/B/C/D trong văn bản vừa dán.";
+      questionInput.value = data.raw_text || txt;
+      currentGhostSuffix = "";
+      renderGhostText();
+      updateQuestionMathPreview();
+      unifiedWarningPill.textContent =
+        "Hãy kiểm tra lại nhãn A. / B. / C. / D. ở khung trên rồi bấm [⚡ Cập nhật & Giải lại ngay]";
+      unifiedWarningPill.classList.remove("hidden");
+    }
+  } catch (err) {
+    clearTimeout(timeoutId);
+    if (mySeq !== parseSequenceId) return;
+    unifiedSpinner.classList.add("hidden");
+    unifiedLoadingBar.classList.add("hidden");
+    if (err.name === "AbortError") {
+      unifiedParseStatus.textContent = "Đã hủy phiên tách cũ do có dữ liệu mới vừa dán.";
+    } else {
+      unifiedParseStatus.textContent = "Lỗi phân vùng văn bản: " + err.message;
+    }
+  } finally {
+    if (activeParseController === controller) {
+      activeParseController = null;
+    }
+  }
+}
+
+// Dán Ctrl+V TOÀN CỤC (capture phase) trên Tab 1 — hỗ trợ cả ẢNH lẫn TEXT trọn bộ Câu hỏi + A/B/C/D!
 window.addEventListener(
   "paste",
   (e) => {
@@ -1062,33 +1253,141 @@ window.addEventListener(
         return;
       }
     }
+
+    // Nhánh 3: Copy 1 phát cả Câu hỏi + Đáp án dạng TEXT -> tự phân vùng & trả lời ngay!
+    const pastedText = (cd.getData("text/plain") || "").trim();
+    if (!pastedText) return;
+
+    const target = e.target;
+    const isEditable =
+      target &&
+      (target.tagName === "TEXTAREA" ||
+        target.tagName === "INPUT" ||
+        target.isContentEditable);
+
+    // Nếu đang dán vào Ô Dán Nhanh trên cùng -> thay thế câu cũ & tự phân vùng + giải ngay!
+    if (quickTextPasteBox && target === quickTextPasteBox) {
+      if (looksLikeFullExamText(pastedText) || !quickTextPasteBox.value.trim()) {
+        e.preventDefault();
+        quickTextPasteBox.value = pastedText;
+        handlePastedExamText(pastedText, autoSolveChk.checked);
+      } else {
+        setTimeout(() => {
+          const v = quickTextPasteBox.value.trim();
+          if (looksLikeFullExamText(v)) {
+            handlePastedExamText(v, autoSolveChk.checked);
+          }
+        }, 40);
+      }
+      return;
+    }
+
+    // Nếu đang sửa trong ô từng phương án A/B/C/D, khung sửa OCR thô, hoặc ô sửa nhanh thẻ nhiều câu -> cho dán bình thường
+    if (isEditable && target !== questionInput) {
+      return;
+    }
+
+    // Nếu đang dán vào ô Câu hỏi: chỉ tự tách khi văn bản có chứa trọn bộ Câu hỏi + Phương án
+    if (target === questionInput) {
+      if (looksLikeFullExamText(pastedText)) {
+        e.preventDefault();
+        handlePastedExamText(pastedText, autoSolveChk.checked);
+      }
+      return;
+    }
+
+    // Nếu bấm Ctrl+V ở bất kỳ vùng trống nào trên Tab 1 -> tự phân vùng & giải luôn!
+    if (pastedText.length >= 12) {
+      e.preventDefault();
+      handlePastedExamText(pastedText, autoSolveChk.checked);
+    }
   },
   { capture: true }
 );
 
-// Nút "Dán ảnh từ Clipboard" dùng navigator.clipboard.read()
+// Nút "Dán Text / Ảnh (Ctrl+V)" đọc cả Ảnh lẫn Văn bản từ Clipboard
 pasteClipboardBtn.addEventListener("click", async () => {
-  if (!navigator.clipboard || !navigator.clipboard.read) {
+  if (!navigator.clipboard) {
     alert("Trình duyệt không hỗ trợ nút đọc Clipboard trực tiếp — hãy bấm phím Ctrl+V trực tiếp trên trang!");
     return;
   }
   try {
-    const clipItems = await navigator.clipboard.read();
-    for (const ci of clipItems) {
-      const imgType = ci.types.find((t) => t.startsWith("image/"));
-      if (imgType) {
-        const blob = await ci.getType(imgType);
-        const ext = imgType.split("/")[1] || "png";
-        const file = new File([blob], `clipboard_${Date.now()}.${ext}`, { type: imgType });
-        await handleUnifiedFile(file);
+    if (navigator.clipboard.read) {
+      const clipItems = await navigator.clipboard.read();
+      // Ưu tiên 1: Hình ảnh
+      for (const ci of clipItems) {
+        const imgType = ci.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await ci.getType(imgType);
+          const ext = imgType.split("/")[1] || "png";
+          const file = new File([blob], `clipboard_${Date.now()}.${ext}`, { type: imgType });
+          await handleUnifiedFile(file);
+          return;
+        }
+      }
+      // Ưu tiên 2: Văn bản câu hỏi + đáp án
+      for (const ci of clipItems) {
+        if (ci.types.includes("text/plain")) {
+          const blob = await ci.getType("text/plain");
+          const txt = (await blob.text()).trim();
+          if (txt) {
+            await handlePastedExamText(txt, autoSolveChk.checked);
+            return;
+          }
+        }
+      }
+    }
+    if (navigator.clipboard.readText) {
+      const txt = (await navigator.clipboard.readText()).trim();
+      if (txt) {
+        await handlePastedExamText(txt, autoSolveChk.checked);
         return;
       }
     }
-    alert("Clipboard hiện không chứa hình ảnh. Hãy chụp màn hình (Win+Shift+S) hoặc copy ảnh rồi thử lại!");
+    alert("Clipboard đang trống. Hãy copy câu hỏi + đáp án (Ctrl+C) hoặc chụp ảnh (Win+Shift+S) rồi thử lại!");
   } catch (err) {
-    alert("Không đọc được Clipboard tự động (" + err.message + "). Bạn có thể bấm thẳng phím Ctrl+V ở bất kỳ đâu trên Tab 1!");
+    alert("Không đọc được Clipboard tự động (" + err.message + "). Bạn hãy bấm thẳng phím Ctrl+V vào Ô Dán Nhanh phía trên!");
   }
 });
+
+// Nút & phím tắt cho Ô Dán Nhanh Câu hỏi + Đáp án (Text) ở trên cùng Tab 1
+if (quickTextSolveBtn && quickTextPasteBox) {
+  quickTextSolveBtn.addEventListener("click", () => {
+    const v = quickTextPasteBox.value.trim();
+    if (!v) {
+      quickTextPasteBox.focus();
+      alert("Hãy dán (Ctrl+V) câu hỏi + các phương án A/B/C/D vào Ô Dán Nhanh trước!");
+      return;
+    }
+    handlePastedExamText(v, true);
+  });
+}
+if (quickTextSplitOnlyBtn && quickTextPasteBox) {
+  quickTextSplitOnlyBtn.addEventListener("click", () => {
+    const v = quickTextPasteBox.value.trim();
+    if (!v) {
+      quickTextPasteBox.focus();
+      alert("Hãy dán (Ctrl+V) câu hỏi + các phương án A/B/C/D vào Ô Dán Nhanh trước!");
+      return;
+    }
+    handlePastedExamText(v, false);
+  });
+}
+if (quickTextClearBtn && quickTextPasteBox) {
+  quickTextClearBtn.addEventListener("click", () => {
+    quickTextPasteBox.value = "";
+    quickTextPasteBox.focus();
+  });
+}
+if (quickTextPasteBox) {
+  quickTextPasteBox.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      const v = quickTextPasteBox.value.trim();
+      if (v) handlePastedExamText(v, true);
+    }
+  });
+}
 
 // =============================================================================
 // 4. TRƯỜNG HỢP A: SUY LUẬN 1 CÂU HỎI & PHẢN HỒI (TAB 1)

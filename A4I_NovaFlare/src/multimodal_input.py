@@ -420,9 +420,10 @@ _INLINE_SECOND_OPT_RE = re.compile(
     r"^(.*?)(?:\s*\|\s*|\s{2,}|\t+)(?:[O0o○●◎◉□▢]\s+)?([B-Db-d])\s*([.):])\s+(.+)$"
 )
 
-# Nhận diện tiêu đề câu hỏi nhiều câu trong 1 đề
+# Nhận diện tiêu đề câu hỏi nhiều câu trong 1 đề (hỗ trợ cả `Câu 1.`, `Câu hỏi 1:`, `Question 1.`)
 _QUESTION_HEADER_RE = re.compile(
-    r"(?m)^\s*(?:Câu|Cau|Question|Bài|Bai)\s*(\d+)\s*([.:)\-])\s*"
+    r"(?m)^\s*(?:Câu(?:\s+hỏi)?|Cau(?:\s+hoi)?|Question|Bài|Bai)\s*(\d+)\s*([.:)\-])\s*",
+    re.IGNORECASE,
 )
 
 # Nhận diện nhãn phương án ở đầu dòng (sau khi đã tách 2 cột & xóa rác radio)
@@ -3215,21 +3216,149 @@ deskew_by_projection = OfflineImageExtractor.deskew_by_projection
 # BỘ TÁCH ĐỀ HỢP NHẤT (1 CÂU HOẶC NHIỀU CÂU — DOCX / PDF / TXT / CSV / JSON / XLSX / ẢNH)
 # ==============================================================================
 
+def _merge_standalone_option_label_lines(lines: List[str]) -> List[str]:
+    """
+    Hợp nhất kiểu copy từ giao diện web thẻ (HTML card) nơi nhãn `A`, `B`, `C`, `D`
+    nằm trên 1 dòng riêng còn nội dung phương án nằm ở dòng ngay bên dưới:
+      A
+      Bus trường → Bus hệ thống → ...
+      B
+      Mạng công ty → ...
+    Hỗ trợ cả 4 phương án (A..D) lẫn Đúng/Sai (A..B) và cả phương án nhiều dòng.
+    """
+    standalone_re = re.compile(
+        r"^(?:(?:[O0o○●◎◉◯□▢■▪•·]|\[[ xX✓✔]?\]|\(\s*\))\s+)?"
+        r"(?:\(([A-Da-d])\)|\[([A-Da-d])\]|(?:(?:Đáp\s*án|Phương\s*án|Lựa\s*chọn)\s+)?([A-Da-d])\s*[.):\-]?)$",
+        re.IGNORECASE,
+    )
+    hits: List[Tuple[int, str]] = []
+    for idx, ln in enumerate(lines):
+        m = standalone_re.match(ln.strip())
+        if m:
+            letter = (m.group(1) or m.group(2) or m.group(3)).upper()
+            hits.append((idx, letter))
+
+    if len(hits) < 2:
+        return lines
+
+    # Kiểm tra dãy nhãn liên tiếp hợp lệ A->B->C->D hoặc A->B (Đúng/Sai)
+    seq_positions: List[Tuple[int, str]] = []
+    expected = ["A", "B", "C", "D"]
+    exp_i = 0
+    for idx, letter in hits:
+        if exp_i < 4 and letter == expected[exp_i]:
+            seq_positions.append((idx, letter))
+            exp_i += 1
+            if exp_i == 4:
+                break
+
+    if len(seq_positions) not in (2, 4):
+        return lines
+
+    # Nếu chỉ có A, B thì chỉ ghép khi nội dung đi sau là cặp Đúng/Sai hoặc đủ rõ ràng
+    first_idx = seq_positions[0][0]
+    if first_idx == 0:
+        # Không có dòng câu hỏi phía trước nhãn A -> bỏ qua để tránh ghép nhầm
+        return lines
+
+    out = list(lines[:first_idx])
+    for si, (pos, letter) in enumerate(seq_positions):
+        next_pos = seq_positions[si + 1][0] if si + 1 < len(seq_positions) else len(lines)
+        body_parts = [lines[k].strip() for k in range(pos + 1, next_pos) if lines[k].strip()]
+        if not body_parts:
+            return lines
+        out.append(f"{letter}. {' '.join(body_parts)}")
+    return out
+
+
+def _split_inline_abcd_single_line(line: str) -> List[str]:
+    """
+    Tách chuỗi có đủ 4 phương án A..D (hoặc A/B Đúng-Sai) nằm trên cùng 1 dòng dù chỉ cách 1 dấu cách,
+    VD: `Câu hỏi: ...? A. 10BASE-T B. 10BASE2 C. 10BASE5 D. Token Ring`
+    hoặc `a) 10BASE-T b) 10BASE2 c) 10BASE5 d) Token Ring`.
+    """
+    s = line.strip()
+    if len(s) < 12:
+        return [s]
+
+    # Trường hợp đủ A, B, C, D với dấu chấm hoặc đóng ngoặc trên cùng 1 dòng
+    m4 = re.match(
+        r"^(.*?)(?:^|\s+)(?:(?:Đáp\s*án|Phương\s*án)\s+)?([Aa])\s*([.):])\s+(.+?)\s+"
+        r"(?:(?:Đáp\s*án|Phương\s*án)\s+)?([Bb])\s*([.):])\s+(.+?)\s+"
+        r"(?:(?:Đáp\s*án|Phương\s*án)\s+)?([Cc])\s*([.):])\s+(.+?)\s+"
+        r"(?:(?:Đáp\s*án|Phương\s*án)\s+)?([Dd])\s*([.):])\s+(.+)$",
+        s,
+        re.IGNORECASE,
+    )
+    if m4:
+        prefix = m4.group(1).strip()
+        out: List[str] = []
+        if prefix:
+            out.append(prefix)
+        out.append(f"A. {m4.group(4).strip()}")
+        out.append(f"B. {m4.group(7).strip()}")
+        out.append(f"C. {m4.group(10).strip()}")
+        out.append(f"D. {m4.group(13).strip()}")
+        return out
+
+    # Trường hợp câu Đúng/Sai trên 1 dòng: `... A. Đúng B. Sai`
+    m2 = re.match(
+        r"^(.*?)(?:^|\s+)([Aa])\s*([.):])\s+(Đúng|Sai|True|False)\s+([Bb])\s*([.):])\s+(Đúng|Sai|True|False)\s*$",
+        s,
+        re.IGNORECASE,
+    )
+    if m2:
+        prefix = m2.group(1).strip()
+        out = []
+        if prefix:
+            out.append(prefix)
+        out.append(f"A. {m2.group(4).strip()}")
+        out.append(f"B. {m2.group(7).strip()}")
+        return out
+
+    return [s]
+
+
 def _normalize_option_markers_for_parse(text: str) -> str:
     """
-    Chuẩn hóa mềm các kiểu đánh nhãn phương án thường gặp trên ảnh chụp đề web/PDF/Word:
-      - Tách `A.` dính ngay sau dấu `?` hoặc `:` trên cùng dòng câu hỏi.
-      - Gỡ dòng rác giao diện web (`Thời gian còn lại...`, `Bắt buộc *`, `1 điểm`).
-      - Chuyển `(A)`, `[A]`, `A -` ở đầu dòng về chuẩn `A. `.
+    Chuẩn hóa mềm các kiểu đánh nhãn phương án thường gặp khi copy từ web/chat/PDF/Word hoặc ảnh OCR:
+      - Gỡ dòng rác giao diện web (`Thời gian còn lại...`, `Bắt buộc *`, `1 điểm`, `Các phương án:`).
+      - Hợp nhất nhãn `A` / `B` / `C` / `D` nằm trên dòng riêng (kiểu copy thẻ HTML web thi).
+      - Tách phương án `A. ... B. ... C. ... D. ...` nằm trên cùng 1 dòng (kể cả cách 1 khoảng trắng).
+      - Chuyển `(A)`, `[A]`, `A -`, `Đáp án A:`, `Phương án A:` ở đầu dòng về chuẩn `A. `.
+      - Hỗ trợ danh sách số `1.`..`4.` ngay sau dòng câu hỏi nếu không có nhãn `A..D`.
       - Khôi phục nhãn bị OCR đọc nhầm 1 ký tự khi kẹp giữa nhãn đúng (VD: `A.` -> `8.` -> `C.` -> `D.`).
     """
     s = _WEB_UI_HEADER_NOISE_RE.sub("", text).strip()
     s = _INLINE_A_AFTER_Q_RE.sub(r"\1\n\2 ", s)
 
-    # Chuẩn hóa `(A)`, `[A]`, `A -` ở đầu dòng về `A. `
-    lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+    raw_lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+    # Loại bỏ dòng tiêu đề trung gian vô nghĩa giữa câu hỏi và đáp án (`Đáp án:`, `Các phương án:`)
+    divider_re = re.compile(
+        r"^(?:các\s+)?(?:phương\s*án|đáp\s*án|lựa\s*chọn)(?:\s+trả\s+lời)?\s*[:\-–]?$",
+        re.IGNORECASE,
+    )
+    raw_lines = [ln for ln in raw_lines if not divider_re.match(ln)]
+
+    # Tách các dòng chứa đủ A..D inline trước
+    expanded_lines: List[str] = []
+    for ln in raw_lines:
+        expanded_lines.extend(_split_inline_abcd_single_line(ln))
+
+    # Gộp kiểu HTML card copy: dòng `A` riêng + dòng nội dung bên dưới
+    expanded_lines = _merge_standalone_option_label_lines(expanded_lines)
+
+    # Chuẩn hóa `(A)`, `[A]`, `A -`, `Đáp án A:`, `Phương án A:` ở đầu dòng về `A. `
+    opt_word_prefix_re = re.compile(
+        r"^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+([A-Da-d])\s*([.):\-])\s*(.+)$",
+        re.IGNORECASE,
+    )
     norm_lines: List[str] = []
-    for ln in lines:
+    for ln in expanded_lines:
+        mw = opt_word_prefix_re.match(ln)
+        if mw:
+            norm_lines.append(f"{mw.group(1).upper()}. {mw.group(3).strip()}")
+            continue
         m = _FLEX_OPT_LINE_RE.match(ln)
         if m:
             letter = (m.group(1) or m.group(2) or m.group(3)).upper()
@@ -3239,7 +3368,7 @@ def _normalize_option_markers_for_parse(text: str) -> str:
                 continue
         norm_lines.append(ln)
 
-    # Kiểm tra trường hợp các dòng phương án bị mất dấu chấm (`A. ...`, `B ...`, `C ...`, `D ...`)
+    # Kiểm tra trường hợp các dòng phương án bị mất dấu chấm (`A ...`, `B ...`, `C ...`, `D ...`)
     has_std = sum(1 for ln in norm_lines if re.match(r"^[A-D]\.\s+", ln))
     if has_std < 4:
         dotless_hits = [
@@ -3251,6 +3380,30 @@ def _normalize_option_markers_for_parse(text: str) -> str:
         if len(dotless_hits) >= 2 and {"A", "B", "C", "D"}.issubset(all_letters):
             for i in dotless_hits:
                 norm_lines[i] = f"{norm_lines[i][0]}. {norm_lines[i][1:].strip()}"
+        elif len(dotless_hits) == 2 and all_letters == {"A", "B"}:
+            # Cặp Đúng/Sai không dấu chấm: `A Đúng` / `B Sai`
+            if all(
+                re.match(r"^[AB]\s+(?:đúng|sai|true|false)\b", norm_lines[i], re.IGNORECASE)
+                for i in dotless_hits
+            ):
+                for i in dotless_hits:
+                    norm_lines[i] = f"{norm_lines[i][0]}. {norm_lines[i][1:].strip()}"
+
+    # Hỗ trợ phương án đánh số `1.`..`4.` khi không có nhãn `A..D` và phía trước có dòng câu hỏi
+    if not any(re.match(r"^[A-D]\.\s+", ln) for ln in norm_lines) and len(norm_lines) >= 5:
+        num_hits: List[Tuple[int, str, str]] = []
+        for idx, ln in enumerate(norm_lines):
+            mn = re.match(r"^([1-4])\s*[.):\-]\s+(.+)$", ln)
+            if mn:
+                num_hits.append((idx, mn.group(1), mn.group(2).strip()))
+        seq_nums: List[Tuple[int, str]] = []
+        for idx, digit, body in num_hits:
+            if len(seq_nums) < 4 and digit == str(len(seq_nums) + 1):
+                seq_nums.append((idx, body))
+        if len(seq_nums) == 4 and seq_nums[0][0] >= 1:
+            letters_4 = ("A", "B", "C", "D")
+            for k, (idx, body) in enumerate(seq_nums):
+                norm_lines[idx] = f"{letters_4[k]}. {body}"
 
     # Khôi phục 1 nhãn bị OCR đọc nhầm (8->B, 0/O/Đ->D, G/(->C) khi kẹp đúng vị trí
     if len(norm_lines) >= 4:
@@ -3930,10 +4083,22 @@ def _parse_single_question_block(
         return None
 
     q_id = default_id
-    hdr_m = re.match(r"^\s*(?:Câu|Cau|Question|Bài|Bai)\s*(\d+)\s*[.:)\-]\s*", text, re.IGNORECASE)
+    hdr_m = re.match(
+        r"^\s*(?:Câu(?:\s+hỏi)?|Cau(?:\s+hoi)?|Question|Bài|Bai)\s*(\d+)\s*[.:)\-]\s*",
+        text,
+        re.IGNORECASE,
+    )
     if hdr_m:
         q_id = f"Câu {hdr_m.group(1)}"
         text = text[hdr_m.end() :].strip()
+    else:
+        # Gỡ nhãn mở đầu không đánh số kiểu `Câu hỏi: ...`, `Đề bài: ...`, `Question: ...`
+        text = re.sub(
+            r"^\s*(?:Câu\s*hỏi|Cau\s*hoi|Đề\s*bài|De\s*bai|Question)\s*[:.\-]\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
 
     # Điểm 4: Tách nhãn chế độ góc trên (`CHỌN 1 ĐÁP ÁN`, `CHỌN NHIỀU ĐÁP ÁN`, `ĐÚNG / SAI`) khỏi question
     text, header_mode = _extract_and_strip_mode_header(text)

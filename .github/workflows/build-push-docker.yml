@@ -59,18 +59,28 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build single self-contained Offline Docker Image
+      - name: Build single self-contained Offline Docker Image (version tag + latest)
         run: |
-          IMAGE="ghcr.io/${{ github.repository_owner }}/neuron-flare:latest"
-          IMAGE_LOWER=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
-          echo "IMAGE_TAG=$IMAGE_LOWER" >> "$GITHUB_ENV"
-          docker build -f Dockerfile -t "$IMAGE_LOWER" .
+          BASE_IMAGE=$(echo "ghcr.io/${{ github.repository_owner }}/neuron-flare" | tr '[:upper:]' '[:lower:]')
+          VERSION_TAG=$(grep -E '^[[:space:]]*image:[[:space:]]*ghcr\.io/' ../docker-compose.yml | head -n 1 | sed 's/#.*//' | awk -F: '{print $NF}' | tr -d ' \r\n')
+          if [ -z "$VERSION_TAG" ]; then
+            VERSION_TAG="latest"
+          fi
+          IMAGE_VER="${BASE_IMAGE}:${VERSION_TAG}"
+          IMAGE_LATEST="${BASE_IMAGE}:latest"
+          echo "IMAGE_TAG=$IMAGE_VER" >> "$GITHUB_ENV"
+          echo "IMAGE_LATEST=$IMAGE_LATEST" >> "$GITHUB_ENV"
+          echo "Building versioned image: $IMAGE_VER (and $IMAGE_LATEST)"
+          docker build -f Dockerfile -t "$IMAGE_VER" -t "$IMAGE_LATEST" .
 
       - name: Verify image offline compliance (--network none, <= 7.0B, Python 3.11 import src.api)
         run: |
           docker run --rm --network none "$IMAGE_TAG" python -c "import compileall, sys; ok = compileall.compile_dir('/app/src', quiet=1, force=True); assert ok; import src.api; print('PY311_IMPORT_API_OK:', sys.version)"
           docker run --rm --network none "$IMAGE_TAG" python scripts/verify_compliance.py
 
-      - name: Push prebuilt image to GHCR (ready for `docker compose pull`)
+      - name: Push prebuilt image to GHCR (version tag + latest)
         run: |
           docker push "$IMAGE_TAG"
+          if [ "$IMAGE_TAG" != "$IMAGE_LATEST" ]; then
+            docker push "$IMAGE_LATEST"
+          fi

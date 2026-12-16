@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A4I NovaFlare — Nền tảng RAG + 2D MathOCR Kỹ Thuật Công Nghiệp (5.23B Offline)</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261216_quickpaste3" />
 </head>
 <body>
   <header class="topbar">
@@ -53,12 +53,12 @@
         <div class="dropzone-row">
           <div class="dropzone-info">
             <div class="dropzone-title">
-              <strong>Nạp nhanh Ảnh chụp đề (<kbd>Ctrl+V</kbd> ở bất kỳ đâu trên trang) hoặc File Đề thi</strong>
-              <span class="badge-zero-param">2D MathOCR • 100% Offline</span>
+              <strong>Nạp nhanh Text Đề thi / Ảnh chụp (<kbd>Ctrl+V</kbd> ở bất kỳ đâu trên trang) hoặc File Đề thi</strong>
+              <span class="badge-zero-param">Text + 2D MathOCR • 100% Offline</span>
             </div>
             <p class="dropzone-sub">
-              Hỗ trợ kéo-thả hoặc chọn: <code>.png</code>, <code>.jpg</code>, <code>.webp</code> (ảnh chụp màn hình <code>Win+Shift+S</code>, công thức LaTeX, lưới 2 cột)
-              và <code>.docx</code>, <code>.pdf</code>, <code>.txt</code>, <code>.md</code>, <code>.json</code>, <code>.jsonl</code>, <code>.csv</code>, <code>.tsv</code>, <code>.xlsx</code> (tự tách 1 câu hoặc hiện trọn bộ nhiều câu ngay tại đây).
+              <strong>Copy 1 phát cả Câu hỏi + A/B/C/D rồi bấm <kbd>Ctrl+V</kbd></strong> ở bất kỳ đâu (hoặc vào thẳng ô Câu hỏi) để tự phân vùng &amp; trả lời ngay!
+              Hỗ trợ thêm ảnh chụp <code>.png/.jpg/.webp</code> (<code>Win+Shift+S</code>, công thức LaTeX) và file <code>.docx</code>, <code>.pdf</code>, <code>.txt</code>, <code>.json</code>, <code>.csv</code>, <code>.xlsx</code>.
             </p>
           </div>
           <div class="dropzone-actions">
@@ -68,7 +68,7 @@
               accept=".png,.jpg,.jpeg,.webp,.bmp,.docx,.pdf,.txt,.md,.json,.jsonl,.csv,.tsv,.xlsx"
               class="hidden"
             />
-            <button id="pasteClipboardBtn" class="btn btn-primary" type="button">📋 Dán ảnh từ Clipboard</button>
+            <button id="pasteClipboardBtn" class="btn btn-primary" type="button">📋 Dán Text / Ảnh (Ctrl+V)</button>
             <button id="chooseUnifiedBtn" class="btn btn-secondary" type="button">📂 Chọn Ảnh / File đề</button>
             <button id="clearUnifiedBtn" class="btn btn-secondary hidden" type="button">Xóa tệp</button>
           </div>
@@ -77,7 +77,7 @@
         <div class="dropzone-options-bar">
           <label class="checkbox-row">
             <input type="checkbox" id="autoSolveChk" checked />
-            <strong>Tự động giải ngay sau khi dán ảnh / tải file</strong>
+            <strong>Tự động phân vùng &amp; giải ngay sau khi dán Text / Ảnh / tải file</strong>
           </label>
           <div class="mode-inline">
             <label for="modeSelect">Chế độ suy luận:</label>
@@ -87,6 +87,26 @@
               <option value="fast">Fast (Siêu tốc 1-Token)</option>
             </select>
           </div>
+        </div>
+
+        <!-- Ô DÁN NHANH TEXT (CTRL+V 1 PHÁT CẢ CÂU HỎI + ĐÁP ÁN → TỰ SINH Ô DƯỚI & TRẢ LỜI NGAY) -->
+        <div class="quick-text-paste-panel">
+          <div class="quick-text-paste-head">
+            <label for="quickTextPasteBox" class="quick-text-paste-label">
+              ⚡ <strong>Ô Dán Nhanh Câu Hỏi + Đáp Án (Text):</strong> Bấm vào ô dưới rồi nhấn <kbd>Ctrl+V</kbd> — hệ thống tự phân vùng Câu hỏi &amp; A/B/C/D xuống dưới và trả lời ngay!
+            </label>
+            <div class="btn-group">
+              <button id="quickTextSplitOnlyBtn" class="btn btn-secondary btn-sm" type="button">🔄 Chỉ phân vùng</button>
+              <button id="quickTextSolveBtn" class="btn btn-primary btn-sm" type="button">⚡ Phân vùng &amp; Giải ngay</button>
+              <button id="quickTextClearBtn" class="btn btn-secondary btn-sm" type="button">Xóa ô dán</button>
+            </div>
+          </div>
+          <textarea
+            id="quickTextPasteBox"
+            class="quick-text-paste-box"
+            rows="3"
+            placeholder="Dán (Ctrl+V) nguyên 1 câu hoặc nhiều câu kèm A. B. C. D. (hoặc A / B / C / D copy từ web thi) vào đây... Hệ thống tự tách xuống dưới & giải ngay lập tức! (Mẹo: dán câu mới sẽ tự thay thế câu cũ, không cần xóa tay)"
+          ></textarea>
         </div>
 
         <div id="unifiedStatusPanel" class="unified-preview hidden">
@@ -188,7 +208,7 @@
                 <textarea
                   id="questionInput"
                   rows="4"
-                  placeholder="Nhập câu hỏi hoặc dán ảnh (Ctrl+V) / tải file đề ở khung phía trên..."
+                  placeholder="Nhập câu hỏi hoặc dán thẳng 1 phát cả bộ Câu hỏi + A/B/C/D (Ctrl+V) để tự phân vùng & trả lời ngay..."
                 ></textarea>
               </div>
               <div id="suggestDropdown" class="suggest-dropdown hidden"></div>
@@ -470,6 +490,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261216_quickpaste3"></script>
 </body>
 </html>
