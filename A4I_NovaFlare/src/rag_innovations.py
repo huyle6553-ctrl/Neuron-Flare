@@ -202,21 +202,24 @@ def detect_question_mode(
     """
     q_str = (question or "").strip()
 
-    # 1. Kiểm tra cấu trúc 2 phương án A/B (Đúng/Sai)
+    # 1. Khóa chặt nhận diện Đúng / Sai: CHỈ true_false khi tiêu đề ghi rõ Đúng/Sai
+    # HOẶC có đúng 2 phương án thực sự là cặp từ khóa Đúng/Sai (True/False), tránh nhầm biểu thức toán học!
     non_empty_opts: Dict[str, str] = {}
     if options:
         for k, v in options.items():
             if v is not None and str(v).strip():
                 non_empty_opts[str(k).strip().upper()[:1]] = str(v).strip()
 
-    if len(non_empty_opts) == 2 and "A" in non_empty_opts and "B" in non_empty_opts:
+    both_ab_tf = (
+        "A" in non_empty_opts
+        and "B" in non_empty_opts
+        and bool(_TF_VALUE_RE.match(non_empty_opts["A"]))
+        and bool(_TF_VALUE_RE.match(non_empty_opts["B"]))
+    )
+    if len(non_empty_opts) == 2 and both_ab_tf:
         return "true_false"
     if _EXPLICIT_TF_RE.search(q_str):
-        # Nếu chỉ có 2 lựa chọn hoặc A/B mang giá trị Đúng/Sai -> true_false
-        if len(non_empty_opts) <= 2 or (
-            _TF_VALUE_RE.match(non_empty_opts.get("A", ""))
-            and _TF_VALUE_RE.match(non_empty_opts.get("B", ""))
-        ):
+        if len(non_empty_opts) == 0 or (len(non_empty_opts) <= 2 and both_ab_tf) or both_ab_tf:
             return "true_false"
 
     # 2. Tag tường minh '(Chọn 1 đáp án)' ưu tiên hơn heuristic câu chữ

@@ -25,14 +25,16 @@ import difflib
 import hashlib
 import io
 import json
+import math
 import os
 import re
+import statistics
 import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -449,8 +451,8 @@ def normalize_math_and_ocr_text(text: str) -> str:
     s = re.sub(r"\bT\s+B\b(?=\s*[=≈<>≤≥/,\d])", "T_B", s)
     s = re.sub(r"\bT\s+S\b(?=\s*[=≈<>≤≥/,\d])", "T_S", s)
     s = re.sub(r"\bV\s+OD\b", "V_OD", s)
-    # Gọn dấu phẩy kép bị OCR sinh ra (66,,00% -> 66,00%)
-    s = re.sub(r"(\d),{2,}(\d)", r"\1,\2", s)
+    # Gọn dấu phẩy kép (kể cả có khoảng trắng) bị OCR sinh ra (`66,,00%` / `57 , ,66%` -> `57,66%`)
+    s = re.sub(r"(\d)\s*,\s*,+\s*(\d)", r"\1,\2", s)
 
     # 5. Chuẩn hóa đơn vị tốc độ/thời gian/điện trở (tự tách dính số+đơn vị như `640,0kbit/s` -> `640,0 kbit/s`)
     s = re.sub(r"(\d)\s*([kMG]?bit)\s*/\s*s\b", r"\1 \2/s", s, flags=re.IGNORECASE)
@@ -590,7 +592,8 @@ def normalize_math_and_ocr_text(text: str) -> str:
     # Chuẩn hóa cặp `(E1, E2)` -> `(E_1, E_2)` và cụm toán học `xấp xi` -> `xấp xỉ`
     s = re.sub(r"\(\s*E_?1\s*,\s*E_?2\s*\)", "(E_1, E_2)", s)
     s = re.sub(r"\bxấp\s+xi\b", "xấp xỉ", s, flags=re.IGNORECASE)
-    # 7d. Chuẩn hóa số mũ khoa học tổng quát `10^{-8}`, `10^(-8)`, `v = 10 - 8`, `a × 10^-k`
+    # 7d. Chuẩn hóa số mũ khoa học tổng quát `10^{-8}`, `10^(-8)`, `10 ? 6` -> `10^6`, `v = 10 - 8`, `a × 10^-k`
+    s = re.sub(r"\b10\s*\?\s*(-?\d{1,2})\b", r"10^\1", s)
     s = re.sub(
         r"(\b10)\s*\^\s*[\(\{]\s*([-–−]?\s*\d{1,2})\s*[\)\}]",
         lambda m: f"10^{re.sub(r'[–−\\s]+', lambda x: '-' if x.group(0).strip() in ('–', '−') else '', m.group(2))}",
@@ -798,6 +801,15 @@ def _latex_to_clean_math(latex: str) -> str:
     s = re.sub(r"\(\s+", "(", s)
     s = re.sub(r"\s+\)", ")", s)
     s = re.sub(r"([A-Za-zη])\s*_", r"\1_", s)
+    # Gom chỉ số dưới bị MFR tách khoảng trắng giữa các chữ cái (`n_m i n` -> `n_min`, `R_e f f` -> `R_eff`)
+    s = re.sub(
+        r"\b([A-Za-zη])_([A-Za-z0-9](?:\s+[A-Za-z0-9]){1,5})(?=\s|$|[=≈><≥≤,;:)\/])",
+        lambda m: f"{m.group(1)}_{re.sub(r'\s+', '', m.group(2))}",
+        s,
+    )
+    # Xóa cặp ngoặc rỗng thừa do MFR sinh ra (`T_{} { } p` -> `T_p`)
+    s = re.sub(r"([A-Za-zη])_\{\s*\}\s*\{\s*\}\s*([A-Za-z0-9]+)", r"\1_\2", s)
+    s = re.sub(r"\{\s*\}", "", s)
     s = re.sub(r"\b([kMG])\s*b\s*i\s*t\s*/\s*s\b", r"\1bit/s", s)
     s = re.sub(r"\bb\s*i\s*t\s*/\s*s\b", "bit/s", s)
     s = re.sub(r"\bb\s*i\s*t\b", "bit", s)
@@ -956,7 +968,7 @@ class OfflineMathOCREngine:
         self,
         img_rgb: Any,
         boxes: List[Tuple[int, int, int, int, int, float]],
-        max_tokens: int = 48,
+        max_tokens: int = 80,
     ) -> List[str]:
         """
         Chạy 1 batch duy nhất trên `MFR-1.5` cho toàn bộ hộp công thức với cắt tỉa batch động
@@ -1183,6 +1195,13 @@ class OfflineImageExtractor:
             stretched = np.clip((combined.astype(np.float32) - lo_cut) * (255.0 / max(hi_cut - lo_cut, 1.0)), 0.0, 255.0).astype(np.uint8)
             work = cv2.cvtColor(stretched, cv2.COLOR_GRAY2BGR)
             inverted = True
+        else:
+            # Ảnh nền sáng / chụp điện thoại dễ bị lóa hoặc bóng mờ: dùng CLAHE nhẹ kênh L (KHÔNG erode!)
+            lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
+            l_ch, a_ch, b_ch = cv2.split(lab)
+            clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
+            l_eq = clahe.apply(l_ch)
+            work = cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
 
         max_dim = max(orig_w, orig_h, 1)
         if use_2d_math:
@@ -1278,15 +1297,78 @@ class OfflineImageExtractor:
             ).astype(np.uint8)
             return cv2.cvtColor(stretched, cv2.COLOR_GRAY2BGR)
 
-        # Viền sáng (>= 128): giữ nguyên cực tính chữ đen nền sáng (tăng tương phản nhẹ cho badge màu vàng)
-        hi_cut = max(float(np.percentile(gray, 90)), 180.0)
-        lo_cut = min(float(np.percentile(gray, 5)), hi_cut - 40.0)
+        # Viền sáng (>= 128): giữ nguyên cực tính chữ đen nền sáng + CLAHE nhẹ chống bóng/lóa chụp điện thoại
+        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(4, 4))
+        gray_eq = clahe.apply(gray)
+        hi_cut = max(float(np.percentile(gray_eq, 90)), 180.0)
+        lo_cut = min(float(np.percentile(gray_eq, 5)), hi_cut - 40.0)
         stretched = np.clip(
-            (gray.astype(np.float32) - lo_cut) * (255.0 / max(hi_cut - lo_cut, 1.0)),
+            (gray_eq.astype(np.float32) - lo_cut) * (255.0 / max(hi_cut - lo_cut, 1.0)),
             0.0,
             255.0,
         ).astype(np.uint8)
         return cv2.cvtColor(stretched, cv2.COLOR_GRAY2BGR)
+
+    @staticmethod
+    def _estimate_deskew_angle(raw_boxes: List[Any]) -> float:
+        """
+        Mô-đun 1 (Auto-Deskew): Tính góc nghiêng trung vị (`median_angle` theo độ) từ cạnh dưới
+        của các polygon văn bản đủ dài (`width > 2 * height`).
+        """
+        import numpy as np
+
+        if not raw_boxes:
+            return 0.0
+        angles: List[float] = []
+        for box in raw_boxes:
+            try:
+                pts = np.array(box, dtype=np.float32)
+                if pts.shape[0] < 4:
+                    continue
+                # Sắp xếp 4 đỉnh theo [tl, tr, br, bl] để lấy chính xác cạnh dưới (bl -> br)
+                s_sum = pts.sum(axis=1)
+                diff = np.diff(pts, axis=1).ravel()
+                tl = pts[int(np.argmin(s_sum))]
+                br = pts[int(np.argmax(s_sum))]
+                tr = pts[int(np.argmin(diff))]
+                bl = pts[int(np.argmax(diff))]
+
+                dx = float(br[0] - bl[0])
+                dy = float(br[1] - bl[1])
+                w_poly = math.hypot(dx, dy)
+                h_poly = max(math.hypot(float(bl[0] - tl[0]), float(bl[1] - tl[1])), 1.0)
+                if w_poly > 2.0 * h_poly and w_poly >= 40.0:
+                    ang = math.degrees(math.atan2(dy, dx))
+                    if -35.0 <= ang <= 35.0:
+                        angles.append(ang)
+            except Exception:
+                continue
+        if len(angles) < 2:
+            return 0.0
+        return float(statistics.median(angles))
+
+    @staticmethod
+    def _rotate_image_bound(img_bgr: Any, angle_deg: float) -> Any:
+        """Xoay thẳng ảnh theo góc `angle_deg` (dương = xoay ngược chiều kim đồng hồ để khử nghiêng xuống phải)."""
+        import cv2
+        import numpy as np
+
+        h, w = img_bgr.shape[:2]
+        cx, cy = w / 2.0, h / 2.0
+        mat = cv2.getRotationMatrix2D((cx, cy), angle_deg, 1.0)
+        cos_a = abs(mat[0, 0])
+        sin_a = abs(mat[0, 1])
+        new_w = int(math.ceil(h * sin_a + w * cos_a))
+        new_h = int(math.ceil(h * cos_a + w * sin_a))
+        mat[0, 2] += (new_w / 2.0) - cx
+        mat[1, 2] += (new_h / 2.0) - cy
+        return cv2.warpAffine(
+            img_bgr,
+            mat,
+            (new_w, new_h),
+            flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
 
     @staticmethod
     def _merge_badge_labels_in_row(
@@ -1465,9 +1547,9 @@ class OfflineImageExtractor:
             else:
                 line_groups.append([entry])
 
-        # Sắp xếp các dòng theo tâm Y trung vị từ trên xuống dưới
+        # Sắp xếp các dòng theo y_min tăng dần (tuyệt đối không để từ dòng dưới nhảy lên dòng trên!)
         line_groups.sort(
-            key=lambda g: sorted(e[0] for e in g)[len(g) // 2]
+            key=lambda g: min(e[2] for e in g)
         )
 
         out_lines: List[str] = []
@@ -1579,11 +1661,111 @@ class OfflineImageExtractor:
                 num_txt,
                 flags=re.IGNORECASE,
             )
-            den_clean = re.sub(r"\s*[\.\*×]\s*", " · ", den_txt).strip()
+            # Giữ nguyên dấu chấm hàng nghìn (`300.000.000`), chỉ đổi `*` / `×` hoặc `.` giữa chữ cái thành ` · `
+            den_clean = re.sub(r"\s*[\*×]\s*", " · ", den_txt).strip()
+            den_clean = re.sub(r"(?<=[A-Za-z])\s*\.\s*(?=[A-Za-z])", " · ", den_clean)
             num_part = num_clean if re.match(r"^[A-Za-z0-9_]+$", num_clean) else f"({num_clean})"
             den_part = den_clean if re.match(r"^[A-Za-z0-9_]+$", den_clean) else f"({den_clean})"
             return f"{num_part} / {den_part}"
         return None
+
+    def _try_read_union_width_stacked_fraction(
+        self,
+        full_bgr: Any,
+        idx_self: int,
+        all_coords: List[Tuple[int, int, int, int, float]],
+        median_line_h: float,
+    ) -> Optional[Tuple[str, Tuple[int, int, int, int], List[int]]]:
+        """
+        Mô-đun 2 (Union-Width Fraction Parsing):
+        Khi gặp hộp phân số 2 tầng cao bất thường (`h > 1.45 * median_line_h`), tính bề rộng
+        HỢP (union) của vạch ngang, các hộp tử số phía trên, toàn bộ hộp mẫu số phía dưới và
+        phần mở rộng mực đen liên tục ở 2 tầng -> tránh cắt cụt mẫu số dài (VD `0,67 · 300.000.000`)
+        khi tử số phía trên ngắn (VD `2l`).
+        """
+        import cv2
+        import numpy as np
+
+        if self._rec_engine is None or full_bgr is None or full_bgr.size == 0:
+            return None
+
+        h_img, w_img = full_bgr.shape[:2]
+        x0, y0, x1, y1, _ = all_coords[idx_self]
+        u_x0, u_y0, u_x1, u_y1 = x0, y0, x1, y1
+        consumed: List[int] = [idx_self]
+
+        # 1. Hợp bề rộng với mọi box lân cận nằm trong dải dọc tử/mẫu & chồng lấn ngang với phân số
+        h_pad = max(int(median_line_h * 0.8), 10)
+        for j, (bx0, by0, bx1, by1, bh) in enumerate(all_coords):
+            if j == idx_self:
+                continue
+            # Chỉ gộp box nằm trọn trong khoảng dọc của phân số (hoặc chạm sát trên/dưới) và giao ngang
+            v_overlap = max(0, min(by1, u_y1 + int(median_line_h * 0.35)) - max(by0, u_y0 - int(median_line_h * 0.35)))
+            h_overlap = max(0, min(bx1, u_x1 + h_pad) - max(bx0, u_x0 - h_pad))
+            if v_overlap > 0 and h_overlap > 0 and (by1 - by0) <= (u_y1 - u_y0) * 0.72:
+                # Chỉ gộp nếu tâm Y lệch rõ lên tầng trên hoặc xuống tầng dưới (thuộc tử hoặc mẫu)
+                b_cy = (by0 + by1) / 2.0
+                f_cy = (u_y0 + u_y1) / 2.0
+                if abs(b_cy - f_cy) >= (u_y1 - u_y0) * 0.14:
+                    u_x0 = min(u_x0, bx0)
+                    u_y0 = min(u_y0, by0)
+                    u_x1 = max(u_x1, bx1)
+                    u_y1 = max(u_y1, by1)
+                    consumed.append(j)
+
+        # 2. Mở rộng thêm sang trái/phải theo dải mực đen liên tục ở vùng vạch ngang / mẫu số (chống cắt số dài!)
+        gray_full = cv2.cvtColor(full_bgr, cv2.COLOR_BGR2GRAY)
+        band = gray_full[max(0, u_y0) : min(h_img, u_y1), :]
+        if band.size > 0:
+            col_dark = (band < 175).any(axis=0)
+            max_gap = max(int(median_line_h * 0.55), 8)
+            # Quét mở rộng sang trái
+            cur_l = u_x0
+            gap_l = 0
+            while cur_l > 0:
+                if col_dark[cur_l - 1]:
+                    cur_l -= 1
+                    gap_l = 0
+                else:
+                    gap_l += 1
+                    if gap_l > max_gap:
+                        break
+                    cur_l -= 1
+            if gap_l <= max_gap:
+                u_x0 = max(0, cur_l - 2)
+            else:
+                u_x0 = max(0, cur_l + gap_l - 2)
+            # Quét mở rộng sang phải
+            cur_r = u_x1
+            gap_r = 0
+            while cur_r < w_img:
+                if col_dark[cur_r]:
+                    cur_r += 1
+                    gap_r = 0
+                else:
+                    gap_r += 1
+                    if gap_r > max_gap:
+                        break
+                    cur_r += 1
+            if gap_r <= max_gap:
+                u_x1 = min(w_img, cur_r + 2)
+            else:
+                u_x1 = min(w_img, cur_r - gap_r + 2)
+
+        # Đánh dấu tiêu thụ mọi box nằm lọt > 65% trong dải union phân số mới
+        for j, (bx0, by0, bx1, by1, _) in enumerate(all_coords):
+            if j in consumed:
+                continue
+            ba = max((bx1 - bx0) * (by1 - by0), 1)
+            inter = max(0, min(bx1, u_x1) - max(bx0, u_x0)) * max(0, min(by1, u_y1) - max(by0, u_y0))
+            if inter / ba >= 0.65:
+                consumed.append(j)
+
+        union_crop = full_bgr[max(0, u_y0) : min(h_img, u_y1), max(0, u_x0) : min(w_img, u_x1)]
+        frac_str = self._try_read_stacked_fraction(union_crop)
+        if not frac_str:
+            return None
+        return frac_str, (u_x0, u_y0, u_x1, u_y1), consumed
 
     def extract_from_bytes(self, image_bytes: bytes, filename: str = "image.png") -> Dict[str, Any]:
         """
@@ -1640,6 +1822,19 @@ class OfflineImageExtractor:
 
         with self._lock:
             if self._det_engine is not None and self._vietocr_predictor is not None:
+                # Mô-đun 1 (Auto-Deskew): Detect sơ bộ góc nghiêng từ các dòng chữ dài;
+                # nếu 0.8° <= |median_angle| <= 20.0° -> xoay thẳng cả ảnh gốc lẫn ảnh xử lý trước khi nhận diện!
+                pre_boxes, _ = self._det_engine(work_bgr)
+                pre_boxes = list(pre_boxes or [])
+                deskew_angle = self._estimate_deskew_angle(pre_boxes)
+                img_meta["deskew_angle_deg"] = round(deskew_angle, 2)
+                was_deskewed = False
+                if 0.8 <= abs(deskew_angle) <= 20.0:
+                    work_bgr = self._rotate_image_bound(work_bgr, deskew_angle)
+                    orig_resized_bgr = self._rotate_image_bound(orig_resized_bgr, deskew_angle)
+                    h_img, w_img = work_bgr.shape[:2]
+                    was_deskewed = True
+
                 img_rgb = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2RGB)
                 det_input_bgr = work_bgr
                 math_boxes: List[Tuple[int, int, int, int, int, float]] = []
@@ -1647,7 +1842,35 @@ class OfflineImageExtractor:
                 # Bước 2 & 3a: Detect-Mask-Recognize 2D khi có MFD-1.5 + MFR-1.5
                 accepted_math_boxes: List[Tuple[int, int, int, int, int, float]] = []
                 if use_2d_math and self._math_engine is not None:
-                    math_boxes = self._math_engine.detect_formulas(img_rgb)
+                    raw_math_boxes = self._math_engine.detect_formulas(img_rgb)
+                    # Union-Width expansion cho các hộp phân số cao từ MFD (tránh cắt cụt mẫu số dài khi tử số ngắn!)
+                    math_boxes = []
+                    if raw_math_boxes:
+                        gray_w = cv2.cvtColor(work_bgr, cv2.COLOR_BGR2GRAY)
+                        for mx1, my1, mx2, my2, mcls, mconf in raw_math_boxes:
+                            bh_m = my2 - my1
+                            # Nếu hộp có tỉ lệ chiều cao kiểu phân số 2 tầng -> quét mở rộng ngang theo dải mực đen liên tục
+                            if bh_m >= 38:
+                                band = gray_w[max(0, my1) : min(h_img, my2), :]
+                                if band.size > 0:
+                                    col_dark = (band < 175).any(axis=0)
+                                    max_gap = max(int(bh_m * 0.28), 10)
+                                    # Mở rộng sang phải nếu mẫu số kéo dài hơn tử số
+                                    cur_r = mx2
+                                    gap_r = 0
+                                    last_ink_r = mx2
+                                    while cur_r < w_img:
+                                        if col_dark[cur_r]:
+                                            last_ink_r = cur_r + 1
+                                            gap_r = 0
+                                        else:
+                                            gap_r += 1
+                                            if gap_r > max_gap:
+                                                break
+                                        cur_r += 1
+                                    if last_ink_r > mx2 and (last_ink_r - mx2) <= bh_m * 4.5:
+                                        mx2 = min(w_img, last_ink_r + 2)
+                            math_boxes.append((mx1, my1, mx2, my2, mcls, mconf))
                     if math_boxes:
                         math_texts = self._math_engine.recognize_formulas_batch(img_rgb, math_boxes)
                         masked_bgr = work_bgr.copy()
@@ -1655,8 +1878,6 @@ class OfflineImageExtractor:
                             mx1, my1, mx2, my2, _, mconf = mbox
                             if not mtxt or _PURE_SOURCE_PILL_RE.match(mtxt):
                                 continue
-                            # Chỉ che mặt nạ & giữ hộp MFR nếu thực sự chứa toán tử/số mũ/chỉ số/phân số/ký hiệu toán học
-                            # (không che nhầm ô bảng thường như `24 VDC`, `RJ-45`, `0°C` -> để VietOCR đọc chính xác!)
                             is_real_math = bool(
                                 re.search(r"[=≈≤≥≠^_/×·ημΩ%]", mtxt)
                                 and not re.search(r"^[O0]\^\s*C\b", mtxt)
@@ -1678,9 +1899,12 @@ class OfflineImageExtractor:
                     math_boxes = accepted_math_boxes
                     math_boxes_detected = len(accepted_math_boxes)
 
-                # Bước 3b: RapidOCR-Det (hợp nhất detect trên ảnh đảo màu + ảnh gốc khi nền tối để bắt đủ ô badge màu!)
-                raw_boxes, _ = self._det_engine(det_input_bgr)
-                raw_boxes = list(raw_boxes or [])
+                # Bước 3b: RapidOCR-Det (tái sử dụng `pre_boxes` nếu không xoay & không che mặt nạ; ngược lại detect lại!)
+                if was_deskewed or accepted_math_boxes:
+                    raw_boxes, _ = self._det_engine(det_input_bgr)
+                    raw_boxes = list(raw_boxes or [])
+                else:
+                    raw_boxes = pre_boxes
                 if img_meta.get("dark_mode_inverted"):
                     orig_boxes, _ = self._det_engine(orig_resized_bgr)
                     if orig_boxes:
@@ -1764,34 +1988,43 @@ class OfflineImageExtractor:
                         coords.append((x0, y0, x1, y1, box_h))
                         norm_crops_bgr.append(c_bgr)
 
+                    # Tiền quét Union-Width Fraction Parsing cho các box cao bất thường (khi MFD không bắt)
+                    consumed_frac_indices: set[int] = set()
+                    if not use_2d_math or not math_boxes:
+                        for c_idx, (cx0, cy0, cx1, cy1, orig_bh) in enumerate(coords):
+                            if c_idx in consumed_frac_indices:
+                                continue
+                            if orig_bh > median_line_h * 1.45 and (cx1 - cx0) <= orig_bh * 8.0:
+                                u_res = self._try_read_union_width_stacked_fraction(
+                                    det_input_bgr, c_idx, coords, median_line_h
+                                )
+                                if u_res is not None:
+                                    frac_str, (ux0, uy0, ux1, uy1), used_ids = u_res
+                                    boxes_with_text.append(
+                                        (float(ux0), float(uy0), float(ux1), float(uy1), frac_str)
+                                    )
+                                    conf_scores.append(0.95)
+                                    consumed_frac_indices.update(used_ids)
+
+                    active_items = [
+                        (c_idx, coords[c_idx], norm_crops_bgr[c_idx])
+                        for c_idx in range(len(coords))
+                        if c_idx not in consumed_frac_indices
+                    ]
                     crops = [
-                        Image.fromarray(cv2.cvtColor(cb, cv2.COLOR_BGR2RGB)) for cb in norm_crops_bgr
+                        Image.fromarray(cv2.cvtColor(cb, cv2.COLOR_BGR2RGB))
+                        for _, _, cb in active_items
                     ]
                     batch_sz = 32 if self._vietocr_device.startswith("cuda") else 16
                     for start in range(0, len(crops), batch_sz):
                         preds = self._vietocr_predictor.predict_batch(
                             crops[start : start + batch_sz]
                         )
-                        for (x0, y0, x1, y1, orig_box_h), crop_bgr, txt in zip(
-                            coords[start : start + batch_sz],
-                            norm_crops_bgr[start : start + batch_sz],
+                        for (_, (x0, y0, x1, y1, orig_box_h), crop_bgr), txt in zip(
+                            active_items[start : start + batch_sz],
                             preds,
                         ):
                             s = str(txt).strip()
-
-                            # Fallback tách phân số 2 tầng 1D chỉ khi MFD không bật hoặc bỏ sót
-                            if (
-                                (not use_2d_math or not math_boxes)
-                                and orig_box_h > median_line_h * 1.45
-                                and (x1 - x0) <= orig_box_h * 6.5
-                            ):
-                                frac_str = self._try_read_stacked_fraction(crop_bgr)
-                                if frac_str:
-                                    boxes_with_text.append(
-                                        (float(x0), float(y0), float(x1), float(y1), frac_str)
-                                    )
-                                    conf_scores.append(0.95)
-                                    continue
 
                             if not s and self._rec_engine is not None:
                                 try:
@@ -1843,22 +2076,44 @@ class OfflineImageExtractor:
         )
         extracted_text = normalize_math_and_ocr_text(reconstructed)
         parsed_items = parse_questions_from_text(extracted_text)
-        # Điểm 3: Dự phòng tách lưới 2×2 hoặc 1×4 trực tiếp theo tọa độ 2D khi regex chưa tách đủ 4 đáp án
+
+        # Mô-đun 3 (Layout-First Option Segmentation):
+        # Ưu tiên tách trực tiếp theo tọa độ không gian 2×2 nếu các phương án tạo thành lưới 2 cột × 2 hàng
+        # (chống dồn ô bằng `|` và bảo đảm đúng thứ tự dòng 1 -> dòng 2 trong từng thẻ nhiều dòng!),
+        # hoặc dùng làm dự phòng 1 cột khi regex chưa tách đủ 4 phương án.
         first_item = parsed_items[0] if parsed_items else None
-        need_2d_fallback = (
+        has_pipe_merged_opt = bool(
+            first_item
+            and any(" | " in str(v) for v in (first_item.get("options") or {}).values())
+        )
+        need_2d_layout = (
             not first_item
+            or has_pipe_merged_opt
             or (
                 first_item.get("detected_mode") != "true_false"
                 and len(first_item.get("options") or {}) < 4
             )
         )
-        if need_2d_fallback and boxes_with_text:
+        if boxes_with_text and len(parsed_items) <= 1:
             layout_item = _fallback_parse_boxes_2d_layout(
-                boxes_with_text, image_width=float(w_img)
+                boxes_with_text,
+                image_width=float(w_img),
+                prefer_2x2_only=not need_2d_layout,
             )
             if layout_item is not None:
                 parsed_items = [layout_item]
                 first_item = layout_item
+
+        # Mô-đun 4 & 5: Chuẩn hóa toán học động theo ngữ cảnh câu hỏi + khóa chặt chế độ câu hỏi
+        for it in parsed_items:
+            if it.get("question") and it.get("options"):
+                it["question"], it["options"] = _repair_options_math_from_question_context(
+                    it["question"], it["options"]
+                )
+                it["detected_mode"] = _resolve_strict_question_mode(
+                    it["question"], it["options"], header_mode=it.get("detected_mode")
+                )
+        first_item = parsed_items[0] if parsed_items else None
         avg_conf = round(sum(conf_scores) / len(conf_scores), 4) if conf_scores else 0.0
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         img_meta["math_boxes_detected"] = math_boxes_detected
@@ -1973,7 +2228,7 @@ def _extract_and_strip_mode_header(text: str) -> Tuple[str, Optional[str]]:
     mode_rules: List[Tuple[re.Pattern[str], str]] = [
         (
             re.compile(
-                r"^(?:\(\s*)?ch[oọoóòỏõôốồổỗộ]n\s+(?:1|m[oộ]t)\s+[dđ][aáàảãạăắằẳẵặ]p\s+[aáàảãạ]n(?:\s*\))?[:.]?$",
+                r"^(?:\(\s*)?ch[oọoóòỏõôốồổỗộ]n\s+(?:[1Iil]|m[oộ]t)\s+[dđ][aáàảãạăắằẳẵặ]p\s+[aáàảãạ]n(?:\s*\))?[:.]?$",
                 re.IGNORECASE,
             ),
             "single_choice",
@@ -2003,7 +2258,7 @@ def _extract_and_strip_mode_header(text: str) -> Tuple[str, Optional[str]]:
     inline_rules: List[Tuple[re.Pattern[str], str]] = [
         (
             re.compile(
-                r"^\s*(?:\(\s*)?ch[oọoóòỏõôốồổỗộ]n\s+(?:1|m[oộ]t)\s+[dđ][aáàảãạăắằẳẵặ]p\s+[aáàảãạ]n(?:\s*\))?[\s:.\-–]+",
+                r"^\s*(?:\(\s*)?ch[oọoóòỏõôốồổỗộ]n\s+(?:[1Iil]|m[oộ]t)\s+[dđ][aáàảãạăắằẳẵặ]p\s+[aáàảãạ]n(?:\s*\))?[\s:.\-–]+",
                 re.IGNORECASE,
             ),
             "single_choice",
@@ -2033,7 +2288,7 @@ def _extract_and_strip_mode_header(text: str) -> Tuple[str, Optional[str]]:
 
 
 def _strip_leading_option_badge(val: str) -> str:
-    """Xóa nhãn thừa `A.`, `A `, `B)`, `○` ở đầu nội dung phương án."""
+    """Xóa nhãn thừa `A.`, `A `, `B)`, `4.`, `8.`, `○` ở đầu nội dung phương án."""
     return re.sub(
         r"^(?:(?:[O0o○●◎◉◯□▢■▪•·\-–—]|\[[ xX✓✔]?\]|\(\s*\))\s*|[A-Da-d](?:\s*[.):])?\s+)",
         "",
@@ -2041,17 +2296,228 @@ def _strip_leading_option_badge(val: str) -> str:
     ).strip()
 
 
+def _resolve_strict_question_mode(
+    question: str,
+    options: Optional[Dict[str, str]],
+    header_mode: Optional[str] = None,
+) -> str:
+    """
+    Mô-đun 5 (Strict Mode Guardrails):
+      - Ưu tiên nhãn chế độ góc trên (`CHỌN 1 ĐÁP ÁN`, `CHỌN NHIỀU ĐÁP ÁN`, `ĐÚNG / SAI`).
+      - CHỈ cho phép `true_false` khi tiêu đề ghi rõ `ĐÚNG / SAI` HOẶC có đúng 2 phương án thực sự
+        là cặp Đúng/Sai (`Đúng`/`Sai`, `True`/`False`). Mọi phương án chứa toán/số liệu/mệnh đề
+        kỹ thuật bắt buộc giữ `single_choice` (hoặc `multi_choice`).
+    """
+    non_empty = {
+        str(k).strip().upper()[:1]: str(v).strip()
+        for k, v in (options or {}).items()
+        if v is not None and str(v).strip()
+    }
+    tf_kw_re = re.compile(r"^(?:đúng|sai|true|false)$", re.IGNORECASE)
+    is_genuine_tf_pair = (
+        len(non_empty) == 2
+        and "A" in non_empty
+        and "B" in non_empty
+        and bool(tf_kw_re.match(non_empty["A"]))
+        and bool(tf_kw_re.match(non_empty["B"]))
+    )
+
+    if header_mode == "true_false":
+        return "true_false" if (len(non_empty) <= 2 or is_genuine_tf_pair) else "single_choice"
+    if header_mode in ("single_choice", "multi_choice"):
+        return header_mode
+
+    detected = detect_question_mode(question, non_empty)
+    if detected == "true_false" and not is_genuine_tf_pair:
+        # Chặn tuyệt đối trường hợp câu hỏi có biểu thức toán học/số liệu bị nhầm sang Đúng/Sai
+        return "single_choice"
+    return detected
+
+
+def _strip_vn_accents_local(s: str) -> str:
+    import unicodedata
+
+    nfd = unicodedata.normalize("NFD", s.replace("đ", "d").replace("Đ", "D"))
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+
+
+def _repair_options_math_from_question_context(
+    question: str,
+    options: Dict[str, str],
+) -> Tuple[str, Dict[str, str]]:
+    """
+    Mô-đun 4 (Dynamic Context-Aware Math Repair — 100% tổng quát, KHÔNG hardcode biến/số câu):
+      1. Sửa lỗi số mũ phổ biến `10 ? k` -> `10^k` trong cả câu hỏi và 4 phương án.
+      2. Trích xuất động tập ký hiệu biến toán học xuất hiện trong `question` (`[A-Za-zηεμΩ]_[A-Za-z0-9.]+`...)
+         rồi đồng bộ các token biến bị OCR biến dạng ở đầu phương án (`Nmin`, `Nhân`, `Tmtef`...)
+         về đúng ký hiệu chuẩn từ câu hỏi.
+      3. Khôi phục toán tử so sánh (`>`, `<`, `≥`, `≤`, `≈`, `=`) bị đọc thành `?`, `~`, `-`
+         hoặc chữ số lẻ dính vào giá trị dựa trên đồng thuận đa số giữa các phương án + ngữ cảnh câu hỏi.
+    """
+    q_fixed = re.sub(r"\b10\s*\?\s*(-?\d{1,2})\b", r"10^\1", question or "")
+    opts_fixed: Dict[str, str] = {
+        k: re.sub(r"\b10\s*\?\s*(-?\d{1,2})\b", r"10^\1", str(v or "").strip())
+        for k, v in (options or {}).items()
+    }
+    if len(opts_fixed) < 2:
+        return q_fixed, opts_fixed
+
+    # 1. Trích xuất động mọi ký hiệu biến có chỉ số hoặc định danh toán học từ câu hỏi
+    q_vars: List[str] = []
+    for m in re.finditer(r"\b([A-Za-zηεμΩ]_[A-Za-z0-9]+(?:\.[0-9]+)?)\b", q_fixed):
+        v = m.group(1)
+        if v not in q_vars:
+            q_vars.append(v)
+    # Bổ sung biến đơn đứng ngay cạnh toán tử so sánh trong câu hỏi (VD `n > ...`, `E = ...`)
+    for m in re.finditer(r"\b([A-Za-zη])\s*[><≥≤≈=]", q_fixed):
+        v = m.group(1)
+        if v not in q_vars and not any(qv.startswith(v + "_") for qv in q_vars):
+            q_vars.append(v)
+
+    def _norm_var_key(tok: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", _strip_vn_accents_local(tok).lower())
+
+    # 2. Phân tích cấu trúc đầu mỗi phương án: `<lead_tok> <op_raw> <num_str> <rest>`
+    opt_lead_re = re.compile(
+        r"^([A-Za-zÀ-ỹηεμΩ][A-Za-zÀ-ỹ0-9_.\-]{0,12})\s*([><≥≤≈=~?\-]{1,2}|(?=\s+\d))?\s*(\d+(?:[.,]\d+)?(?:\s*[×x]\s*10\^-?\d+|\^\s*-?\d+)?)(.*)$"
+    )
+    parsed_opt_leads: Dict[str, Tuple[str, str, str, str]] = {}
+    for k, val in opts_fixed.items():
+        m = opt_lead_re.match(val)
+        if m:
+            parsed_opt_leads[k] = (
+                m.group(1).strip(),
+                (m.group(2) or "").strip(),
+                m.group(3).strip(),
+                m.group(4) or "",
+            )
+
+    if len(parsed_opt_leads) >= 2:
+        # Tìm biến chuẩn khớp nhất cho từng phương án từ tập biến câu hỏi
+        matched_vars: Counter[str] = Counter()
+        per_opt_var: Dict[str, str] = {}
+        for k, (lead_tok, op_raw, num_str, rest) in parsed_opt_leads.items():
+            if lead_tok in q_vars:
+                per_opt_var[k] = lead_tok
+                matched_vars[lead_tok] += 1
+                continue
+            lead_norm = _norm_var_key(lead_tok)
+            best_v: Optional[str] = None
+            best_score = 0.0
+            for qv in q_vars:
+                qv_norm = _norm_var_key(qv)
+                if not qv_norm:
+                    continue
+                sim = difflib.SequenceMatcher(None, lead_norm, qv_norm).ratio()
+                if lead_norm and qv_norm and lead_norm[0] == qv_norm[0]:
+                    sim += 0.12
+                if sim > best_score:
+                    best_score = sim
+                    best_v = qv
+            if best_v is not None and best_score >= 0.56:
+                per_opt_var[k] = best_v
+                matched_vars[best_v] += 1
+
+        # Nếu >= 2 phương án đã khớp cùng 1 biến chuẩn `dom_var` từ câu hỏi -> đồng bộ phương án còn lại bị biến dạng mạnh (VD `Nhân > 42` -> `n_min > 42`)
+        dom_var = matched_vars.most_common(1)[0][0] if matched_vars else None
+        if dom_var and matched_vars[dom_var] >= 2:
+            dom_norm = _norm_var_key(dom_var)
+            for k, (lead_tok, op_raw, num_str, rest) in parsed_opt_leads.items():
+                if k not in per_opt_var:
+                    lead_norm = _norm_var_key(lead_tok)
+                    # Cùng chữ cái đầu hoặc độ dài ngắn tương đương tên biến bị VietOCR đọc thành từ Việt ngắn
+                    if (lead_norm and dom_norm and lead_norm[0] == dom_norm[0]) or len(lead_tok) <= max(len(dom_var) + 2, 6):
+                        per_opt_var[k] = dom_var
+
+        # 3. Đồng thuận toán tử so sánh giữa các phương án + ngữ cảnh câu hỏi
+        valid_ops = {">", "<", ">=", "<=", "≥", "≤", "≈", "="}
+        op_counts: Counter[str] = Counter()
+        for k, (_, op_raw, _, _) in parsed_opt_leads.items():
+            if op_raw in valid_ops:
+                norm_op = {"<=": "≤", ">=": "≥"}.get(op_raw, op_raw)
+                op_counts[norm_op] += 1
+
+        q_cue_op: Optional[str] = None
+        if re.search(r">\s*[\dA-Za-z]|lớn\s+hơn|vượt\s+quá", q_fixed, re.IGNORECASE):
+            q_cue_op = ">"
+        elif re.search(r"≥|>=|ít\s+nhất|không\s+nhỏ\s+hơn|tối\s+thiểu", q_fixed, re.IGNORECASE):
+            q_cue_op = "≥" if "≥" in op_counts else ">"
+        elif re.search(r"<\s*[\dA-Za-z]|nhỏ\s+hơn", q_fixed, re.IGNORECASE):
+            q_cue_op = "<"
+        elif re.search(r"≤|<=|tối\s+đa|không\s+vượt\s+quá", q_fixed, re.IGNORECASE):
+            q_cue_op = "≤"
+        elif re.search(r"≈|xấp\s+xỉ|gần\s+đúng", q_fixed, re.IGNORECASE):
+            q_cue_op = "≈"
+
+        consensus_op: Optional[str] = None
+        if op_counts:
+            top_op, top_cnt = op_counts.most_common(1)[0]
+            if top_cnt >= 2 or q_cue_op is None:
+                consensus_op = top_op
+            else:
+                consensus_op = q_cue_op
+        else:
+            consensus_op = q_cue_op
+
+        # Tính trung vị độ lớn số của các phương án có toán tử tách biệt (kể cả `?`/`~`) để phát hiện chữ số nhiễu dính từ dấu `>` / `≈`
+        clean_nums: List[float] = []
+        for k, (_, op_raw, num_str, _) in parsed_opt_leads.items():
+            if op_raw:
+                m_f = re.match(r"^(\d+(?:[.,]\d+)?)", num_str)
+                if m_f:
+                    try:
+                        clean_nums.append(float(m_f.group(1).replace(",", ".")))
+                    except ValueError:
+                        pass
+        med_num = statistics.median(clean_nums) if len(clean_nums) >= 2 else None
+
+        # Áp dụng chuẩn hóa biến + toán tử đồng thuận lên từng phương án
+        for k, (lead_tok, op_raw, num_str, rest) in parsed_opt_leads.items():
+            target_var = per_opt_var.get(k, lead_tok)
+            target_op = {"<=": "≤", ">=": "≥"}.get(op_raw, op_raw)
+            target_num = num_str
+
+            # Chỉ chèn/khôi phục toán tử so sánh khi token đầu là ký hiệu biến toán học (không phải từ văn xuôi như `Khoảng`, `Bằng`)
+            is_math_var_lead = (
+                k in per_opt_var
+                or ("_" in target_var)
+                or (len(target_var) <= 3 and not re.search(r"[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]", target_var, re.IGNORECASE))
+            )
+            if consensus_op and target_op not in valid_ops and is_math_var_lead:
+                # Toán tử bị hỏng (`?`, `~`, `-`, hoặc trống do dấu `>`/`≈` bị đọc dính thành chữ số đầu của `num_str`)
+                if not target_op and med_num and med_num > 0 and re.match(r"^[27]\d{2,}(?:[.,]\d+)?$", target_num):
+                    try:
+                        raw_v = float(target_num.replace(",", "."))
+                        stripped_v = float(target_num[1:].replace(",", "."))
+                        if raw_v >= med_num * 4.0 and (med_num * 0.15 <= stripped_v <= med_num * 4.0):
+                            target_num = target_num[1:]
+                    except ValueError:
+                        pass
+                target_op = consensus_op
+
+            if target_op in valid_ops:
+                opts_fixed[k] = f"{target_var} {target_op} {target_num}{rest}".strip()
+            elif target_var != lead_tok:
+                opts_fixed[k] = f"{target_var} {target_num}{rest}".strip()
+
+    return q_fixed, opts_fixed
+
+
 def _fallback_parse_boxes_2d_layout(
     boxes_with_text: List[Tuple[float, float, float, float, str]],
     image_width: float,
     q_id: str = "Câu 1",
+    prefer_2x2_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
-    Điểm 3: Cơ chế dự phòng tách đáp án theo tọa độ 2D khi mất nhãn `A/B/C/D`:
-      - Lấy toàn bộ cụm văn bản nằm phía dưới dòng chứa dấu `?` (hoặc khung câu hỏi đầu).
-      - Nếu chia rõ 2 cột (`x_min < 0.45*W` và `x_min >= 0.45*W`) × 2 hàng -> gán lưới 2×2:
-        trên-trái = A, trên-phải = B, dưới-trái = C, dưới-phải = D.
-      - Nếu 1 cột dọc gồm đúng 4 cụm độc lập -> gán từ trên xuống dưới A, B, C, D.
+    Mô-đun 3 (Layout-First Option Segmentation — Đa bố cục 2×2 nhiều dòng & 1 cột dọc):
+      - Tách ranh giới dưới của phần câu hỏi (dòng chứa `?`/`:` hoặc khoảng trống dọc lớn đầu tiên).
+      - Lưới 2×2: Tìm thung lũng trống theo trục X quanh giữa ảnh (`0.33*W..0.67*W`) chia cụm Trái / Phải
+        theo `x_center`, sau đó trong MỖI cột tìm khoảng trống dọc lớn nhất (`gap_y`) để chia thành
+        2 hàng -> tạo đúng 4 vùng thẻ độc lập: Trên-Trái=A, Trên-Phải=B, Dưới-Trái=C, Dưới-Phải=D.
+      - Trong nội bộ từng thẻ A/B/C/D: gom dòng theo `y_min` tăng dần rồi `x_min` tăng dần -> dòng 2
+        (như `ngày`, `bit`, `ms`...) luôn nối đúng vào cuối phương án, tuyệt đối không dồn ô bằng `|`.
+      - 1 cột dọc (khi `prefer_2x2_only=False`): tách theo nhãn hoặc khoảng cách dọc `gap_y` thành A/B/C/D.
     """
     if not boxes_with_text or image_width <= 0:
         return None
@@ -2067,15 +2533,22 @@ def _fallback_parse_boxes_2d_layout(
     heights = sorted(max(y1 - y0, 8.0) for _, y0, _, y1, _ in clean_boxes)
     med_h = heights[len(heights) // 2]
 
-    # Gom sơ bộ thành dòng ngang để tìm dòng kết thúc câu hỏi (`?` hoặc `:`)
-    sorted_by_y = sorted(clean_boxes, key=lambda b: ((b[1] + b[3]) / 2.0, b[0]))
+    # Sắp xếp dòng sơ bộ theo y_min tăng dần rồi x_min tăng dần
+    sorted_by_y = sorted(clean_boxes, key=lambda b: (b[1], b[0]))
+
+    # Xác định ranh giới dưới của câu hỏi (`q_bottom_y`):
+    # Chọn dòng chứa `?` hoặc `:` cuối cùng trong phần trên (tránh nhầm dấu `?` OCR lỗi trong đáp án)
     q_bottom_y: Optional[float] = None
+    y_min_all = min(b[1] for b in sorted_by_y)
+    y_max_all = max(b[3] for b in sorted_by_y)
+    span_y = max(y_max_all - y_min_all, 1.0)
     for x0, y0, x1, y1, txt in sorted_by_y:
-        if txt.rstrip().endswith("?") or txt.rstrip().endswith(":"):
+        rel_y = (y1 - y_min_all) / span_y
+        if rel_y <= 0.65 and (txt.rstrip().endswith("?") or txt.rstrip().endswith(":")):
             q_bottom_y = max(q_bottom_y or 0.0, y1)
 
     if q_bottom_y is None:
-        # Không có `?`: tìm khoảng trống dọc lớn đầu tiên sau 1-3 dòng đầu (khung câu hỏi -> khung đáp án)
+        # Không có `?`: tìm khoảng trống dọc lớn đầu tiên sau vùng tiêu đề câu hỏi
         for i in range(len(sorted_by_y) - 1):
             gap_y = sorted_by_y[i + 1][1] - sorted_by_y[i][3]
             if gap_y >= med_h * 1.4:
@@ -2089,7 +2562,7 @@ def _fallback_parse_boxes_2d_layout(
     if not q_boxes or len(opt_boxes) < 4:
         return None
 
-    # Dựng câu hỏi sạch & tách nhãn chế độ góc trên (`CHỌN 1 ĐÁP ÁN`, `CHỌN NHIỀU ĐÁP ÁN`...)
+    # Dựng câu hỏi sạch theo đúng thứ tự y_min -> x_min & gỡ nhãn chế độ góc trên (`CHỌN 1 ĐÁP ÁN`...)
     q_reconstructed = OfflineImageExtractor._reconstruct_structured_lines(q_boxes, image_width=image_width)
     q_norm = normalize_math_and_ocr_text(q_reconstructed)
     q_clean_lines, header_mode = _extract_and_strip_mode_header(q_norm)
@@ -2097,62 +2570,147 @@ def _fallback_parse_boxes_2d_layout(
     if len(q_part) < 8:
         return None
 
-    # Loại các box badge đơn 1 ký tự (`A`/`B`/`C`/`D`/`4`/`8`/`0`) trước khi gom ô nội dung theo tọa độ
+    # Loại các box badge đơn 1 ký tự (`A`/`B`/`C`/`D`/`4`/`8`/`0`) trước khi phân cụm thẻ nội dung
     content_opt_boxes = [
         b for b in opt_boxes
-        if not (len(b[4].strip().rstrip(".)]:")) <= 1 and (b[2] - b[0]) <= med_h * 2.5)
+        if not (len(b[4].strip().rstrip(".)]:")) <= 1 and (b[2] - b[0]) <= med_h * 2.6)
     ]
     if len(content_opt_boxes) < 4:
         content_opt_boxes = opt_boxes
 
-    # Kiểm tra phân bố trục ngang x_min: 2 cột (`< 0.45*W` và `>= 0.45*W`) vs 1 cột dọc
-    split_x = image_width * 0.45
-    left_col = [b for b in content_opt_boxes if b[0] < split_x]
-    right_col = [b for b in content_opt_boxes if b[0] >= split_x]
+    def _order_cell_boxes_to_text(cell_boxes: List[Tuple[float, float, float, float, str]]) -> str:
+        """Gom dòng trong nội bộ 1 thẻ phương án theo y_min tăng dần -> x_min tăng dần (KHÔNG dùng `|`)."""
+        if not cell_boxes:
+            return ""
+        # Gom các box trong thẻ thành dòng theo chồng lấn dọc >= 0.35
+        ordered = sorted(cell_boxes, key=lambda b: (b[1], b[0]))
+        rows: List[List[Tuple[float, float, float, float, str]]] = []
+        for b in ordered:
+            placed = False
+            for r in rows:
+                if max(
+                    OfflineImageExtractor._vertical_overlap_ratio(b[1], b[3], e[1], e[3])
+                    for e in r
+                ) >= 0.35:
+                    r.append(b)
+                    placed = True
+                    break
+            if not placed:
+                rows.append([b])
+        # Sắp xếp dòng theo y_min tăng dần, trong từng dòng theo x_min tăng dần
+        rows.sort(key=lambda r: min(e[1] for e in r))
+        line_strs: List[str] = []
+        for r in rows:
+            r.sort(key=lambda e: e[0])
+            line_strs.append(" ".join(e[4].strip() for e in r if e[4].strip()))
+        joined = normalize_math_and_ocr_text(" ".join(line_strs))
+        joined = re.sub(r"\s*\|\s*", " ", joined)
+        joined = re.sub(r"\s+", " ", joined).strip()
+        return _strip_leading_option_badge(joined)
 
-    def _cluster_vertical(col_boxes: List[Tuple[float, float, float, float, str]]) -> List[str]:
-        if not col_boxes:
-            return []
-        col_sorted = sorted(col_boxes, key=lambda b: ((b[1] + b[3]) / 2.0, b[0]))
-        clusters: List[List[Tuple[float, float, float, float, str]]] = [[col_sorted[0]]]
-        for b in col_sorted[1:]:
+    def _split_column_into_two_cards(
+        col_boxes: List[Tuple[float, float, float, float, str]]
+    ) -> Optional[Tuple[str, str]]:
+        """Tìm khoảng trống dọc lớn nhất (`gap_y`) giữa các dòng trong 1 cột để tách thẻ Trên & thẻ Dưới."""
+        if len(col_boxes) < 2:
+            return None
+        ordered = sorted(col_boxes, key=lambda b: (b[1], b[0]))
+        # Gom sơ bộ thành dòng ngang trong cột
+        rows: List[List[Tuple[float, float, float, float, str]]] = []
+        for b in ordered:
+            placed = False
+            for r in rows:
+                if max(
+                    OfflineImageExtractor._vertical_overlap_ratio(b[1], b[3], e[1], e[3])
+                    for e in r
+                ) >= 0.35:
+                    r.append(b)
+                    placed = True
+                    break
+            if not placed:
+                rows.append([b])
+        rows.sort(key=lambda r: min(e[1] for e in r))
+        if len(rows) < 2:
+            return None
+
+        # Tìm khoảng trống dọc lớn nhất giữa hàng i và hàng i+1
+        best_split = -1
+        best_gap = -1e9
+        for i in range(len(rows) - 1):
+            y1_top = max(e[3] for e in rows[i])
+            y0_bot = min(e[1] for e in rows[i + 1])
+            gap = y0_bot - y1_top
+            if gap > best_gap:
+                best_gap = gap
+                best_split = i + 1
+
+        if best_split <= 0 or best_gap < med_h * 0.55:
+            return None
+
+        top_boxes = [b for r in rows[:best_split] for b in r]
+        bot_boxes = [b for r in rows[best_split:] for b in r]
+        top_txt = _order_cell_boxes_to_text(top_boxes)
+        bot_txt = _order_cell_boxes_to_text(bot_boxes)
+        if top_txt and bot_txt:
+            return top_txt, bot_txt
+        return None
+
+    # Tìm thung lũng trống tốt nhất theo trục ngang quanh giữa ảnh (`0.33*W .. 0.67*W`) để tách 2 cột Trái/Phải
+    opts: Optional[Dict[str, str]] = None
+    warn_msg = ""
+    best_split_x: Optional[float] = None
+    best_valley = -1.0
+    for frac in (0.40, 0.44, 0.48, 0.50, 0.52, 0.56):
+        cand_x = image_width * frac
+        crossing = any(b[0] < cand_x - med_h * 0.5 and b[2] > cand_x + med_h * 0.5 for b in content_opt_boxes)
+        if crossing:
+            continue
+        l_col = [b for b in content_opt_boxes if ((b[0] + b[2]) / 2.0) < cand_x]
+        r_col = [b for b in content_opt_boxes if ((b[0] + b[2]) / 2.0) >= cand_x]
+        if len(l_col) >= 2 and len(r_col) >= 2:
+            valley = min(b[0] for b in r_col) - max(b[2] for b in l_col)
+            if valley > best_valley:
+                best_valley = valley
+                best_split_x = cand_x
+
+    if best_split_x is not None and best_valley >= med_h * 0.4:
+        left_col = [b for b in content_opt_boxes if ((b[0] + b[2]) / 2.0) < best_split_x]
+        right_col = [b for b in content_opt_boxes if ((b[0] + b[2]) / 2.0) >= best_split_x]
+        left_pair = _split_column_into_two_cards(left_col)
+        right_pair = _split_column_into_two_cards(right_col)
+        if left_pair and right_pair:
+            opts = {
+                "A": left_pair[0],
+                "B": right_pair[0],
+                "C": left_pair[1],
+                "D": right_pair[1],
+            }
+            warn_msg = "Tự tách 4 phương án A/B/C/D theo không gian lưới 2×2 độc lập."
+
+    if opts is None and prefer_2x2_only:
+        return None
+
+    # Nhánh 1 cột dọc: gom thành các cụm theo khoảng trống dọc (`gap_y`)
+    if opts is None:
+        ordered_1col = sorted(content_opt_boxes, key=lambda b: (b[1], b[0]))
+        clusters: List[List[Tuple[float, float, float, float, str]]] = [[ordered_1col[0]]]
+        for b in ordered_1col[1:]:
             prev_max_y1 = max(p[3] for p in clusters[-1])
-            if (b[1] - prev_max_y1) > med_h * 1.1:
+            if (b[1] - prev_max_y1) > med_h * 0.95:
                 clusters.append([b])
             else:
                 clusters[-1].append(b)
-        texts: List[str] = []
-        for cl in clusters:
-            cl_str = OfflineImageExtractor._reconstruct_structured_lines(cl, image_width=image_width)
-            cl_clean = _strip_leading_option_badge(re.sub(r"\s+", " ", normalize_math_and_ocr_text(cl_str)).strip())
-            if cl_clean:
-                texts.append(cl_clean)
-        return texts
-
-    opts: Optional[Dict[str, str]] = None
-    warn_msg = ""
-    if left_col and right_col:
-        left_cells = _cluster_vertical(left_col)
-        right_cells = _cluster_vertical(right_col)
-        if len(left_cells) == 2 and len(right_cells) == 2:
-            # Lưới 2×2 chuẩn: trên-trái = A, trên-phải = B, dưới-trái = C, dưới-phải = D
-            opts = {
-                "A": left_cells[0],
-                "B": right_cells[0],
-                "C": left_cells[1],
-                "D": right_cells[1],
-            }
-            warn_msg = "Tự tách 4 phương án A/B/C/D theo tọa độ lưới 2×2."
-    if opts is None:
-        single_col_cells = _cluster_vertical(content_opt_boxes)
-        if len(single_col_cells) == 4:
-            opts = {k: v for k, v in zip(("A", "B", "C", "D"), single_col_cells)}
+        cells_1col = [_order_cell_boxes_to_text(cl) for cl in clusters]
+        cells_1col = [c for c in cells_1col if c]
+        if len(cells_1col) == 4:
+            opts = {k: v for k, v in zip(("A", "B", "C", "D"), cells_1col)}
             warn_msg = "Tự tách 4 phương án A/B/C/D theo 1 cột dọc từ trên xuống dưới."
 
     if not opts:
         return None
 
-    final_mode = header_mode or detect_question_mode(q_part, opts)
+    q_part, opts = _repair_options_math_from_question_context(q_part, opts)
+    final_mode = _resolve_strict_question_mode(q_part, opts, header_mode=header_mode)
     return {
         "id": q_id,
         "question": q_part,
