@@ -182,15 +182,105 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+// Bảng chuyển đổi LaTeX -> Unicode 6 nhóm (phòng thủ khi người dùng dán trực tiếp LaTeX vào Web UI, 0 CDN)
+const LATEX_TO_UNICODE_UI = [
+  [/\\mathbb\s*\{\s*N\s*\}/g, "ℕ"],
+  [/\\mathbb\s*\{\s*Z\s*\}/g, "ℤ"],
+  [/\\mathbb\s*\{\s*Q\s*\}/g, "ℚ"],
+  [/\\mathbb\s*\{\s*R\s*\}/g, "ℝ"],
+  [/\\mathbb\s*\{\s*C\s*\}/g, "ℂ"],
+  [/\^\s*\{\s*\\circ\s*\}/g, "°"],
+  [/\^\s*\\circ(?![A-Za-z])/g, "°"],
+  [/\\degree(?![A-Za-z])/g, "°"],
+  [/\\sqrt\s*\{([^{}]+)\}/g, "√($1)"],
+  [/\\sqrt(?![A-Za-z])/g, "√"],
+  [/\\Leftrightarrow(?![A-Za-z])/g, "⇔"],
+  [/\\leftrightarrow(?![A-Za-z])/g, "↔"],
+  [/\\Rightarrow(?![A-Za-z])/g, "⇒"],
+  [/\\rightarrow(?![A-Za-z])/g, "→"],
+  [/\\subseteq(?![A-Za-z])/g, "⊆"],
+  [/\\emptyset(?![A-Za-z])/g, "∅"],
+  [/\\varnothing(?![A-Za-z])/g, "∅"],
+  [/\\varepsilon(?![A-Za-z])/g, "ε"],
+  [/\\parallel(?![A-Za-z])/g, "∥"],
+  [/\\triangle(?![A-Za-z])/g, "△"],
+  [/\\epsilon(?![A-Za-z])/g, "ε"],
+  [/\\partial(?![A-Za-z])/g, "∂"],
+  [/\\approx(?![A-Za-z])/g, "≈"],
+  [/\\subset(?![A-Za-z])/g, "⊂"],
+  [/\\forall(?![A-Za-z])/g, "∀"],
+  [/\\exists(?![A-Za-z])/g, "∃"],
+  [/\\lambda(?![A-Za-z])/g, "λ"],
+  [/\\varphi(?![A-Za-z])/g, "φ"],
+  [/\\times(?![A-Za-z])/g, "×"],
+  [/\\equiv(?![A-Za-z])/g, "≡"],
+  [/\\notin(?![A-Za-z])/g, "∉"],
+  [/\\wedge(?![A-Za-z])/g, "∧"],
+  [/\\infty(?![A-Za-z])/g, "∞"],
+  [/\\angle(?![A-Za-z])/g, "∠"],
+  [/\\Omega(?![A-Za-z])/g, "Ω"],
+  [/\\Delta(?![A-Za-z])/g, "Δ"],
+  [/\\omega(?![A-Za-z])/g, "ω"],
+  [/\\theta(?![A-Za-z])/g, "θ"],
+  [/\\alpha(?![A-Za-z])/g, "α"],
+  [/\\cdot(?![A-Za-z])/g, "·"],
+  [/\\lnot(?![A-Za-z])/g, "¬"],
+  [/\\land(?![A-Za-z])/g, "∧"],
+  [/\\perp(?![A-Za-z])/g, "⊥"],
+  [/\\cong(?![A-Za-z])/g, "≅"],
+  [/\\beta(?![A-Za-z])/g, "β"],
+  [/\\div(?![A-Za-z])/g, "÷"],
+  [/\\neq(?![A-Za-z])/g, "≠"],
+  [/\\leq(?![A-Za-z])/g, "≤"],
+  [/\\geq(?![A-Za-z])/g, "≥"],
+  [/\\cup(?![A-Za-z])/g, "∪"],
+  [/\\cap(?![A-Za-z])/g, "∩"],
+  [/\\neg(?![A-Za-z])/g, "¬"],
+  [/\\vee(?![A-Za-z])/g, "∨"],
+  [/\\lor(?![A-Za-z])/g, "∨"],
+  [/\\int(?![A-Za-z])/g, "∫"],
+  [/\\sum(?![A-Za-z])/g, "∑"],
+  [/\\sim(?![A-Za-z])/g, "~"],
+  [/\\phi(?![A-Za-z])/g, "φ"],
+  [/\\eta(?![A-Za-z])/g, "η"],
+  [/\\tau(?![A-Za-z])/g, "τ"],
+  [/\\pm(?![A-Za-z])/g, "±"],
+  [/\\ne(?![A-Za-z])/g, "≠"],
+  [/\\le(?![A-Za-z])/g, "≤"],
+  [/\\ge(?![A-Za-z])/g, "≥"],
+  [/\\in(?![A-Za-z])/g, "∈"],
+  [/\\to(?![A-Za-z])/g, "→"],
+  [/\\pi(?![A-Za-z])/g, "π"],
+  [/\\mu(?![A-Za-z])/g, "μ"],
+];
+
 function _formatInlineMathTokens(escapedStr) {
   let s = escapedStr;
-  // Chuẩn hóa ký hiệu toán học phổ biến
-  s = s.replace(/~=/g, "≈").replace(/&lt;=/g, "≤").replace(/&gt;=/g, "≥");
-  // Chỉ số trên kiểu 10^-8, 10^{-8}, (1-p)^n, 2^n, x^2
-  s = s.replace(/(\d+|\)|[A-Za-z])\^\{(-?[A-Za-z0-9+\-]+)\}/g, "$1<sup>$2</sup>");
-  s = s.replace(/(\d+|\)|[A-Za-z])\^(-?\d+|[nmk])\b/g, "$1<sup>$2</sup>");
-  // Chỉ số dưới dạng R_{eff}, T_{MTBF}, R_eff, T_MTBF, T_B, T_S, V_OD, E_1, n_2
-  s = s.replace(/\b([A-Za-zηεμΩ])_\{([A-Za-z0-9]+)\}/g, "$1<sub>$2</sub>");
+  // 1. Chuyển LaTeX thô (nếu người dùng tự dán) sang Unicode 6 nhóm
+  if (s.includes("\\") || s.includes("^")) {
+    for (const [pat, rep] of LATEX_TO_UNICODE_UI) {
+      s = s.replace(pat, rep);
+    }
+  }
+  // 2. Chuẩn hóa toán tử ASCII tương đương (đúng thứ tự ưu tiên `<=>` trước `<=` / `=>`!)
+  s = s
+    .replace(/&lt;=&gt;/g, "⇔")
+    .replace(/&lt;-&gt;/g, "↔")
+    .replace(/~=/g, "≈")
+    .replace(/&lt;=/g, "≤")
+    .replace(/&gt;=/g, "≥")
+    .replace(/!=/g, "≠")
+    .replace(/=&gt;/g, "⇒")
+    .replace(/-&gt;/g, "→")
+    .replace(/([0-9)])\s*\+-\s*(?=[A-Za-z0-9(])/g, "$1 ± ")
+    .replace(/(^|[\s(\[=≈,;:])\+-\s+(?=[A-Za-z0-9(])/g, "$1± ")
+    .replace(/\b([A-Za-z])\+-(?=[A-Za-z0-9(])/g, "$1 ± ")
+    .replace(/(^|[\s(\[=≈,;:])\+-(?=\d|[A-Za-z(])/g, "$1±");
+  // 3. Chỉ số trên kiểu 10^-8, 10^{-8}, (1-p)^n, 2^n, x^2
+  s = s.replace(/(\d+|\)|[A-Za-zηεμΩλΔωφθαβτ])\^\{(-?[A-Za-z0-9+\-]+)\}/g, "$1<sup>$2</sup>");
+  s = s.replace(/(\d+|\)|[A-Za-zηεμΩλΔωφθαβτ])\^(-?\d+|[nmk])\b/g, "$1<sup>$2</sup>");
+  // 4. Chỉ số dưới dạng R_{eff}, T_{MTBF}, R_eff, T_MTBF, T_B, T_S, V_OD, E_1, n_2
+  s = s.replace(/\b([A-Za-zηεμΩλΔωφθαβτ])_\{([A-Za-z0-9]+)\}/g, "$1<sub>$2</sub>");
   s = s.replace(
     /\b([RTVIFPLZCEnpP])_(MTBF|MTTF|eff|max|min|avg|nom|ref|in|out|th|prop|slot|bit|frame|trans|OD|B|S|e|b|d|0|1|2|3)\b/g,
     "$1<sub>$2</sub>"
@@ -262,12 +352,14 @@ function updateQuestionMathPreview() {
   const txt = (document.getElementById("questionInput")?.value || "").trim();
   const hasMath =
     txt &&
-    (/\\d?frac\{/.test(txt) ||
+    (/\\(?:d?frac|sqrt|mathbb|forall|exists|int|sum|infty|angle|perp|parallel|triangle|Omega|mu|lambda|Delta|alpha|beta|theta|phi|eta|tau)\b/.test(txt) ||
       /\d+\^\{?-?\d+\}?/.test(txt) ||
       /\)\^[nmk]\b/.test(txt) ||
       /\b[RTVIFPLZCEnpP]_(?:MTBF|MTTF|eff|max|min|avg|nom|ref|in|out|th|prop|slot|bit|frame|trans|OD|B|S|e|b|d|0|1|2|3)\b/.test(txt) ||
       /[=≈]\s*[^\s]+\s*\/\s*\([^)]+\)/.test(txt) ||
-      /m\s*\(\s*1\s*[-–−]\s*p\s*\)\s*\^?\s*n\s*\/\s*n\b/.test(txt));
+      /m\s*\(\s*1\s*[-–−]\s*p\s*\)\s*\^?\s*n\s*\/\s*n\b/.test(txt) ||
+      /[×·÷±√≠≈≡≤≥∈∉⊂⊆∪∩∅ℕℤℚℝℂ∀∃⇒→⇔↔¬∧∨∞∂∫∑π∠°⊥∥△≅ΩμελΔωφθαβητ]/.test(txt) ||
+      /(?:<=|>=|!=|<=>|=>|\+-|~=)/.test(txt));
   if (!hasMath) {
     box.classList.add("hidden");
     body.innerHTML = "";

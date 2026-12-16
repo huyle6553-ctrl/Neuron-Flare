@@ -88,7 +88,7 @@ html {
 }
 
 body {
-  font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Cambria Math", "Segoe UI Symbol", "DejaVu Sans", sans-serif;
   background: var(--bg);
   color: var(--text);
   line-height: 1.6;
@@ -1798,6 +1798,7 @@ sub {
 }
 
 .math-preview-body {
+  font-family: "Segoe UI", "Cambria Math", "Segoe UI Symbol", "DejaVu Sans", sans-serif;
   font-size: 0.98rem;
   line-height: 1.85;
   color: var(--text);

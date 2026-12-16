@@ -765,8 +765,14 @@ def normalize_math_and_ocr_text(text: str) -> str:
     s = re.sub(r"(10\^-?\d+)\s*\?(?=\s*[,;a-zA-Z])", r"\1", s)
     s = re.sub(r"(10\^-?\d+)([A-Za-zÀ-ỹ])", r"\1 \2", s)
 
-    # 8. Chuẩn hóa toán tử so sánh, mũi tên quy trình `→` & ký hiệu phổ biến
-    s = s.replace("~=", "≈").replace("<=", "≤").replace(">=", "≥")
+    # 8. Chuẩn hóa toán tử ASCII tương đương (đúng thứ tự ưu tiên: `<=>` trước `<=` / `=>`!), mũi tên quy trình `→` & ký hiệu phổ biến
+    s = s.replace("<=>", "⇔").replace("<->", "↔")
+    s = s.replace("~=", "≈").replace("<=", "≤").replace(">=", "≥").replace("!=", "≠")
+    s = s.replace("=>", "⇒").replace("->", "→")
+    s = re.sub(r"(?<=[0-9)])\s*\+-\s*(?=[A-Za-z0-9(])", " ± ", s)
+    s = re.sub(r"(?:^|(?<=[\s(\[=≈,;:]))\+-\s+(?=[A-Za-z0-9(])", "± ", s)
+    s = re.sub(r"(?<=\b[A-Za-z])\+-(?=[A-Za-z0-9(])", " ± ", s)
+    s = re.sub(r"(?:^|(?<=[\s(\[=≈,;:]))\+-(?=\d|[A-Za-z(])", "±", s)
     # Khôi phục mũi tên `→` bị VietOCR đọc thành ` ? ` giữa dòng (VD: `Bus trường ? Bus hệ thống`)
     s = re.sub(r"(?<=[A-Za-zÀ-ỹ0-9])\s+\?\s+(?=[A-ZÀ-Ỹa-zà-ỹ])", " → ", s)
     # Nếu dòng đã có mũi tên `→` HOẶC có >= 2 dấu ` - ` nối chuỗi các cụm viết hoa (VD: `Bus hệ thống - Bus trường - Mạng công ty`) -> đổi sang ` → `
@@ -814,14 +820,212 @@ def _extract_balanced_braces(s: str, start_idx: int) -> Tuple[str, int]:
     return "".join(buf), i
 
 
+# Bảng ánh xạ chuẩn hóa đầy đủ 6 nhóm ký hiệu Toán học & Kỹ thuật (LaTeX -> Unicode, +0.000B tham số)
+LATEX_TO_UNICODE: Dict[str, str] = {
+    # 1. Phép tính & So sánh
+    r"\times": "×",
+    r"\cdot": "·",
+    r"\ast": "·",
+    r"\div": "÷",
+    r"\pm": "±",
+    r"\mp": "∓",
+    r"\sqrt": "√",
+    r"\neq": "≠",
+    r"\ne": "≠",
+    r"\approx": "≈",
+    r"\equiv": "≡",
+    r"\leq": "≤",
+    r"\le": "≤",
+    r"\leqslant": "≤",
+    r"\geq": "≥",
+    r"\ge": "≥",
+    r"\geqslant": "≥",
+    # 2. Tập hợp & Tập số
+    r"\in": "∈",
+    r"\notin": "∉",
+    r"\subset": "⊂",
+    r"\subseteq": "⊆",
+    r"\supset": "⊃",
+    r"\supseteq": "⊇",
+    r"\cup": "∪",
+    r"\cap": "∩",
+    r"\emptyset": "∅",
+    r"\varnothing": "∅",
+    r"\mathbb{N}": "ℕ",
+    r"\mathbb{Z}": "ℤ",
+    r"\mathbb{Q}": "ℚ",
+    r"\mathbb{R}": "ℝ",
+    r"\mathbb{C}": "ℂ",
+    # 3. Logic
+    r"\forall": "∀",
+    r"\exists": "∃",
+    r"\Rightarrow": "⇒",
+    r"\implies": "⇒",
+    r"\rightarrow": "→",
+    r"\to": "→",
+    r"\Leftarrow": "⇐",
+    r"\leftarrow": "←",
+    r"\Leftrightarrow": "⇔",
+    r"\iff": "⇔",
+    r"\leftrightarrow": "↔",
+    r"\neg": "¬",
+    r"\lnot": "¬",
+    r"\wedge": "∧",
+    r"\land": "∧",
+    r"\vee": "∨",
+    r"\lor": "∨",
+    # 4. Giải tích & Hằng số
+    r"\infty": "∞",
+    r"\partial": "∂",
+    r"\int": "∫",
+    r"\iint": "∬",
+    r"\iiint": "∭",
+    r"\oint": "∮",
+    r"\sum": "∑",
+    r"\prod": "∏",
+    r"\nabla": "∇",
+    r"\pi": "π",
+    # 5. Hình học
+    r"\angle": "∠",
+    r"\measuredangle": "∡",
+    r"^\circ": "°",
+    r"\degree": "°",
+    r"\circ": "°",
+    r"\perp": "⊥",
+    r"\parallel": "∥",
+    r"\triangle": "△",
+    r"\sim": "~",
+    r"\cong": "≅",
+    # 6. Kỹ thuật / Hy Lạp
+    r"\Omega": "Ω",
+    r"\mu": "μ",
+    r"\varepsilon": "ε",
+    r"\epsilon": "ε",
+    r"\lambda": "λ",
+    r"\Delta": "Δ",
+    r"\omega": "ω",
+    r"\phi": "φ",
+    r"\varphi": "φ",
+    r"\theta": "θ",
+    r"\vartheta": "θ",
+    r"\alpha": "α",
+    r"\beta": "β",
+    r"\gamma": "γ",
+    r"\delta": "δ",
+    r"\eta": "η",
+    r"\tau": "τ",
+    r"\sigma": "σ",
+    r"\Sigma": "Σ",
+    r"\rho": "ρ",
+    r"\psi": "ψ",
+    r"\Phi": "Φ",
+    r"\Theta": "Θ",
+    r"\Lambda": "Λ",
+    r"\Gamma": "Γ",
+    r"\Pi": "Π",
+}
+
+# Tập lệnh LaTeX đơn giản (sắp xếp độ dài giảm dần để `\subseteq` khớp trước `\subset`, `\notin` trước `\in`...)
+_LATEX_CMD_REPLACEMENTS: List[Tuple[re.Pattern[str], str]] = [
+    (re.compile(re.escape(cmd) + r"(?![A-Za-z])"), sym)
+    for cmd, sym in sorted(
+        (
+            (k, v)
+            for k, v in LATEX_TO_UNICODE.items()
+            if k.startswith("\\") and "{" not in k and k != r"\sqrt"
+        ),
+        key=lambda kv: len(kv[0]),
+        reverse=True,
+    )
+]
+
+# Toàn bộ ký hiệu toán học & kỹ thuật 6 nhóm (dùng nhận diện & chấp nhận kết quả 2D MathOCR)
+_ALL_MATH_UNICODE_CHARS = (
+    "×·÷±∓√≠≈≡≤≥"
+    "∈∉⊂⊆⊃⊇∪∩∅ℕℤℚℝℂ"
+    "∀∃⇒→⇐←⇔↔¬∧∨"
+    "∞∂∫∬∭∮∑∏∇π"
+    "∠∡°⊥∥△~≅"
+    "ΩμελΔωφθαβγδητσΣρψΦΘΛΓΠ"
+)
+_ALL_MATH_UNICODE_RE = re.compile(rf"[=^_/%{re.escape(_ALL_MATH_UNICODE_CHARS)}]")
+_SPECIAL_MATH_SYMBOL_RE = re.compile(rf"[{re.escape(_ALL_MATH_UNICODE_CHARS)}]")
+_MATH_BINARY_OP_SPACING_RE = re.compile(
+    r"\s*([=≈≡≤≥≠×·÷∈∉⊂⊆⊃⊇∪∩⇒→⇐←⇔↔∧∨⊥∥≅])\s*"
+)
+
+
+def _should_route_crop_to_2d_math(
+    viet_text: str,
+    rapid_text: str = "",
+    rapid_score: float = 1.0,
+    has_frac_bar: bool = False,
+) -> bool:
+    """
+    Bộ định tuyến thông minh sang `2D MathOCR` cho các box nội dung (đã tách sạch badge):
+      - Tuyệt đối KHÔNG định tuyến từ tiếng Việt thuần, ô badge 1 ký tự, chuỗi bit nhị phân,
+        hoặc dòng số + đơn vị đơn giản (`10 Ω`, `20 Ω`, `1000 Ω`).
+      - Chỉ định tuyến khi phát hiện:
+          1. Phân số 2 tầng (vạch ngang liên tục), dấu căn `√`, tích phân `∫`, tổng `∑`, hoặc chỉ số trên/dưới (`^`, `_`).
+          2. `VietOCR` trả ký tự lạ (`?`/`□`/``), toán tử ASCII chưa chuẩn hoặc độ tin cậy thấp tại box có nét toán học.
+    """
+    v = (viet_text or "").strip()
+    r = (rapid_text or "").strip()
+    combined = f"{v} {r}".strip()
+
+    # Loại trừ 1: Ô badge / ký tự đơn
+    if combined and len(combined.rstrip(".)]:")) <= 1 and not has_frac_bar:
+        return False
+
+    # Loại trừ 2: Chuỗi bit nhị phân dài (>= 5 ký tự 0/1) không có công thức 2D
+    if not has_frac_bar:
+        toks = re.findall(r"[A-Za-z0-9|!]+", combined)
+        if toks and any(_is_binary_token(tk) for tk in toks) and not re.search(r"[=≈<>^/√∫∑]", combined):
+            return False
+
+    # Loại trừ 3: Dòng chỉ gồm số + đơn vị đo đơn giản (`10 Ω`, `20 Ω`, `1000 Ω`, `100 ms`...)
+    if not has_frac_bar and (
+        (v and _SIMPLE_NUM_UNIT_RE.match(v) and not re.search(r"[=≈<>^/√∫∑]", v))
+        or (r and _SIMPLE_NUM_UNIT_RE.match(r) and not re.search(r"[=≈<>^/√∫∑]", r))
+    ):
+        return False
+
+    # Loại trừ 4: Từ/cụm tiếng Việt thuần (tuyệt đối không đẩy tiếng Việt thuần vào MFR-1.5!)
+    vn_words = [
+        w for w in re.findall(r"[A-Za-zÀ-ỹ]+", v)
+        if len(w) >= 2 and _VN_DIACRITIC_CHAR_RE.search(w)
+    ]
+    plain_words = [
+        w for w in re.findall(r"[A-Za-zÀ-ỹ]+", v)
+        if len(w) >= 3 and w.lower() not in _PURE_MATH_ALLOWED_WORDS
+    ]
+    if not has_frac_bar and (len(vn_words) >= 1 or len(plain_words) >= 3):
+        return False
+
+    # Dấu hiệu 1: Phân số 2 tầng, dấu căn, tích phân, tổng, hoặc chỉ số trên/dưới
+    if has_frac_bar or re.search(r"[√∫∑∏∂^_]|\\(?:frac|sqrt|int|sum)", combined):
+        return True
+
+    # Dấu hiệu 2: Ký tự lạ / độ tin cậy thấp tại box có nét toán học (≤, ≥, ≠, ≈, ∈, ∀, ∃, ⇒, ⇔, ∞, ⊥, ∥, △, Ω, ε, μ...)
+    has_special_or_math_cue = bool(
+        _SPECIAL_MATH_SYMBOL_RE.search(combined)
+        or re.search(r"(?:<=|>=|!=|<=>|=>|->|\+-|~=|[?□])", combined)
+        or (rapid_score < 0.72 and bool(re.search(r"[A-Za-z0-9=<>+\-*/()]", combined)))
+    )
+    if has_special_or_math_cue and len(combined) <= 48:
+        return True
+    return False
+
+
 def _latex_to_clean_math(latex: str) -> str:
     """
-    Chuyển chuỗi LaTeX từ `pix2text-mfr-1.5` sang biểu thức toán học sạch, chuẩn xác
-    cho cả LLM suy luận lẫn bộ render phân số 2 tầng CSS thuần trên Web UI:
+    Chuyển chuỗi LaTeX từ `pix2text-mfr-1.5` sang biểu thức Unicode sạch đầy đủ 6 nhóm ký hiệu
+    (Phép tính/So sánh, Tập hợp/Tập số, Logic, Giải tích, Hình học, Kỹ thuật/Hy Lạp) không để sót lệnh `\\...` thô:
       - `\\mathrm { R } = 1 0 ^ { \\mathrm { - 8 } }` -> `R = 10^-8`
       - `\\textrm { T } _ { \\mathrm { \\tiny ~ M T B F } } = \\cfrac { \\mathbf { n } } { \\textrm { v } \\cdot \\textrm { R } }`
         -> `T_MTBF = n / (v · R)`
-      - `\\eta \\approx 5 7 , 6 6 \\%` -> `η ≈ 57,66%`
+      - `\\forall x \\in \\mathbb { R } , \\sqrt { x + 1 } \\geq 0 \\Rightarrow \\angle A = 90 ^ { \\circ }`
+        -> `∀x ∈ ℝ, √(x + 1) ≥ 0 ⇒ ∠A = 90°`
     """
     if not latex:
         return ""
@@ -844,22 +1048,33 @@ def _latex_to_clean_math(latex: str) -> str:
         flags=re.DOTALL,
     )
     s = re.sub(
-        r"\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|displaystyle|textstyle|scriptstyle|limits|nolimits|left|right)\b",
+        r"\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|displaystyle|textstyle|scriptstyle|limits|nolimits|left|right|quad|qquad|enspace|thinspace)\b",
         " ",
         s,
     )
+    # Xóa dấu cách không ngắt `~` của LaTeX trước khi `\sim` được dịch thành `~`
     s = re.sub(r"\\[,;:!]|~", " ", s)
 
+    # 1. Ánh xạ tập số `\mathbb{N/Z/Q/R/C}` (hỗ trợ cả dạng có khoảng trắng từ MFR như `\mathbb { R }`)
+    def _repl_mathbb(m: re.Match[str]) -> str:
+        letter = m.group(1).strip().upper()
+        return LATEX_TO_UNICODE.get(f"\\mathbb{{{letter}}}", letter)
+
+    s = re.sub(r"\\mathbb\s*\{\s*([NZQRC])\s*\}", _repl_mathbb, s)
+    s = re.sub(r"\\mathbb\s+([NZQRC])\b", _repl_mathbb, s)
+
+    # 2. Gỡ các lệnh bọc phông chữ (`\mathrm{...}`, `\text{...}`, `\mathbf{...}`...)
     wrapper_re = re.compile(
-        r"\\(?:mathrm|textrm|text|mathbf|mathit|boldsymbol|mathcal|mathsf|mathtt|operatorname|mbox)\b"
+        r"\\(?:mathrm|textrm|text|mathbf|mathit|boldsymbol|mathcal|mathsf|mathtt|operatorname|mbox|overline|underline|widehat|hat|vec|bar)\b"
     )
-    for _ in range(4):
+    for _ in range(6):
         m = wrapper_re.search(s)
         if not m:
             break
         inner, end_pos = _extract_balanced_braces(s, m.end())
         s = s[: m.start()] + inner + s[end_pos:]
 
+    # 3. Chuyển phân số `\frac{num}{den}` / `\dfrac` / `\cfrac` / `\tfrac`
     frac_re = re.compile(r"\\(?:d|c|t)?frac\b")
     for _ in range(6):
         m = frac_re.search(s)
@@ -869,34 +1084,61 @@ def _latex_to_clean_math(latex: str) -> str:
         den_raw, pos2 = _extract_balanced_braces(s, pos1)
         num_c = _latex_to_clean_math(num_raw)
         den_c = _latex_to_clean_math(den_raw)
-        num_out = num_c if re.match(r"^[A-Za-z0-9_ημΩ]+(?:\^\{?-?[A-Za-z0-9]+\}?)?$", num_c) else f"({num_c})"
-        den_out = den_c if re.match(r"^[A-Za-z0-9_ημΩ]+(?:\^\{?-?[A-Za-z0-9]+\}?)?$", den_c) else f"({den_c})"
+        simple_pat = r"^[A-Za-z0-9_ημΩπΔωφθαβγδελτ]+(?:\^\{?-?[A-Za-z0-9]+\}?)?$"
+        num_out = num_c if re.match(simple_pat, num_c) else f"({num_c})"
+        den_out = den_c if re.match(simple_pat, den_c) else f"({den_c})"
         s = s[: m.start()] + f" {num_out} / {den_out} " + s[pos2:]
 
-    replacements = [
-        (r"\\approx\b", " ≈ "),
-        (r"\\sim\b", " ≈ "),
-        (r"\\leq\b|\\le\b", " ≤ "),
-        (r"\\geq\b|\\ge\b", " ≥ "),
-        (r"\\neq\b|\\ne\b", " ≠ "),
-        (r"\\times\b", " × "),
-        (r"\\cdot\b|\\ast\b", " · "),
-        (r"\\pm\b", " ± "),
-        (r"\\eta\b", "η"),
-        (r"\\mu\b", "μ"),
-        (r"\\Omega\b", "Ω"),
-        (r"\\omega\b", "ω"),
-        (r"\\varepsilon\b|\\epsilon\b", "ε"),
-        (r"\\pi\b", "π"),
-        (r"\\alpha\b", "α"),
-        (r"\\beta\b", "β"),
-        (r"\\Delta\b", "Δ"),
-        (r"\\lambda\b", "λ"),
-        (r"\\%", "%"),
-    ]
-    for pat, rep in replacements:
-        s = re.sub(pat, rep, s)
+    # 4. Chuyển căn thức `\sqrt[n]{x}` và `\sqrt{x}` (hoặc `\sqrt` đơn)
+    sqrt_re = re.compile(r"\\sqrt(?![A-Za-z])")
+    for _ in range(6):
+        m = sqrt_re.search(s)
+        if not m:
+            break
+        pos = m.end()
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        root_idx = ""
+        if pos < len(s) and s[pos] == "[":
+            close_b = s.find("]", pos + 1)
+            if close_b != -1:
+                root_idx = _latex_to_clean_math(s[pos + 1 : close_b]).strip()
+                pos = close_b + 1
+                while pos < len(s) and s[pos].isspace():
+                    pos += 1
+        if pos < len(s) and s[pos] == "{":
+            rad_raw, end_pos = _extract_balanced_braces(s, pos)
+            rad_c = _latex_to_clean_math(rad_raw)
+            rad_out = (
+                rad_c
+                if re.match(r"^[A-Za-z0-9_.,ημΩπ]+$", rad_c)
+                else f"({rad_c})"
+            )
+            prefix = f"^{root_idx}√" if root_idx else "√"
+            s = s[: m.start()] + f" {prefix}{rad_out} " + s[end_pos:]
+        else:
+            prefix = f"^{root_idx}√" if root_idx else "√"
+            s = s[: m.start()] + prefix + s[m.end() :]
 
+    # 5. Ký hiệu độ `^\circ`, `^{\circ}`, `\degree` (xử lý TRƯỚC vòng `^` để ra `90°` thay vì `90^°`!)
+    s = re.sub(r"\^\s*\{\s*\\circ\s*\}", "°", s)
+    s = re.sub(r"\^\s*\\circ(?![A-Za-z])", "°", s)
+    s = re.sub(r"\\degree(?![A-Za-z])", "°", s)
+
+    # 6. Phủ định ghép `\not\in`, `\not=`, `\not\subset`, `\not\equiv`
+    s = re.sub(r"\\not\s*\\in(?![A-Za-z])", " ∉ ", s)
+    s = re.sub(r"\\not\s*=", " ≠ ", s)
+    s = re.sub(r"\\not\s*\\equiv(?![A-Za-z])", " ≢ ", s)
+
+    # 7. Toàn bộ bảng `LATEX_TO_UNICODE` (6 nhóm ký hiệu, đã sắp xếp độ dài giảm dần)
+    for cmd_re, sym in _LATEX_CMD_REPLACEMENTS:
+        if sym in ("=", "≈", "≡", "≤", "≥", "≠", "×", "·", "÷", "∈", "∉", "⊂", "⊆", "⊃", "⊇", "∪", "∩", "⇒", "→", "⇐", "←", "⇔", "↔", "∧", "∨", "⊥", "∥", "≅", "~"):
+            s = cmd_re.sub(f" {sym} ", s)
+        else:
+            s = cmd_re.sub(f" {sym}", s)
+    s = s.replace(r"\%", "%")
+
+    # 8. Xóa mọi lệnh LaTeX thừa chưa có trong bảng (bảo đảm 0 lệnh `\...` thô lọt ra RAG/LLM!)
     s = re.sub(r"\\[a-zA-Z]+", " ", s)
     s = s.replace("\\", "")
 
@@ -930,10 +1172,11 @@ def _latex_to_clean_math(latex: str) -> str:
         s = re.sub(r"(\d)\s+(\d)", r"\1\2", s)
     s = re.sub(r"(\d)\s*([,.])\s*(\d)", r"\1\2\3", s)
     s = re.sub(r"(\d)\s*%", r"\1%", s)
+    s = re.sub(r"(\d|[A-Za-z)])\s*°", r"\1°", s)
     s = re.sub(r"(\d)\s*\^", r"\1^", s)
     s = re.sub(r"\(\s+", "(", s)
     s = re.sub(r"\s+\)", ")", s)
-    s = re.sub(r"([A-Za-zη])\s*_", r"\1_", s)
+    s = re.sub(r"([A-Za-zηεμΩλΔωφθαβτ])\s*_", r"\1_", s)
     # Gom chỉ số dưới bị MFR tách khoảng trắng giữa các chữ cái (`n_m i n` -> `n_min`, `R_e f f` -> `R_eff`)
     s = re.sub(
         r"\b([A-Za-zη])_([A-Za-z0-9](?:\s+[A-Za-z0-9]){1,5})(?=\s|$|[=≈><≥≤,;:)\/])",
@@ -948,7 +1191,24 @@ def _latex_to_clean_math(latex: str) -> str:
     s = re.sub(r"\bb\s*i\s*t\b", "bit", s)
     s = re.sub(r"\bm\s*s\b", "ms", s)
     s = re.sub(r"\bμ\s*s\b", "μs", s)
-    s = re.sub(r"\s*([=≈≤≥≠×·])\s*", r" \1 ", s)
+    s = _MATH_BINARY_OP_SPACING_RE.sub(r" \1 ", s)
+    # Chuẩn hóa khoảng trắng quanh `±` và `~`
+    s = re.sub(r"(?<=[A-Za-z0-9)])\s*±\s*(?=[A-Za-z0-9(])", " ± ", s)
+    s = re.sub(r"(?<=[A-Za-z0-9△)])\s*~\s*(?=[A-Za-z0-9△(])", " ~ ", s)
+    # Gắn gọn ký hiệu tiền tố (`∀x`, `∃x`, `¬p`, `∠A`, `△ABC`, `√x`)
+    s = re.sub(r"([∀∃¬∠△√])\s+([A-Za-z0-9(])", r"\1\2", s)
+    # Gom tên điểm hình học sau `∠` / `△` nếu bị MFR tách chữ cái (`△A B C` -> `△ABC`, `∠A B C` -> `∠ABC`)
+    s = re.sub(
+        r"([∠△])([A-Z])(?:\s+([A-Z]))(?:\s+([A-Z]))?",
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3) or ''}{m.group(4) or ''}",
+        s,
+    )
+    # Khôi phục số mũ khoa học `10^-8` / `10^6` khi MFR đọc nhầm dấu mũ ASCII `^` thành `\wedge` (`∧`)
+    s = re.sub(
+        r"\b10\s*\^?\s*∧\s*([-–−])?\s*(\d{1,2})\b",
+        lambda m: f"10^{'-' if m.group(1) else ''}{m.group(2)}",
+        s,
+    )
     s = re.sub(r"\bm\s*\(\s*1\s*[-–−]\s*p\s*\)\s*\^\s*n\b", "m(1-p)^n", s)
     s = re.sub(r"\{\s*([^}]+)\s*\}", r"\1", s)
     s = re.sub(r"\s{2,}", " ", s).strip()
@@ -2347,6 +2607,13 @@ class OfflineImageExtractor:
                                     # Chuỗi toàn số thuần (VD `1000`, `20`, `42`) trừ ứng viên lũy thừa của 10 (`10^5`->`105`, `10^-8`->`10-8`)
                                     if re.fullmatch(r"\d+(?:[.,]\d+)?", r_chk_txt) and not re.fullmatch(r"10[1-9]\d?", r_chk_txt):
                                         continue
+                                    # Cấm tuyệt đối đưa câu/từ tiếng Việt thuần không có ký hiệu toán vào 2D MathOCR
+                                    vn_chk_words = [
+                                        w for w in re.findall(r"[A-Za-zÀ-ỹ]+", r_chk_txt)
+                                        if len(w) >= 2 and _VN_DIACRITIC_CHAR_RE.search(w)
+                                    ]
+                                    if len(vn_chk_words) >= 2 and not re.search(r"[=≈<>≤≥≠^_/√∫∑]", r_chk_txt):
+                                        continue
 
                             # 4. Nếu thực sự có vạch ngang phân số 2 tầng -> Union-Width mở rộng Trái & Phải CHỈ dọc theo
                             # CHÍNH vạch ngang phân số `bar_dark` (+ biên tối đa 10px cho chữ số mẫu số tràn nhẹ),
@@ -2402,7 +2669,7 @@ class OfflineImageExtractor:
                             if not mtxt or _PURE_SOURCE_PILL_RE.match(mtxt) or _is_mfr_hallucination("", mtxt):
                                 continue
                             is_real_math = bool(
-                                re.search(r"[=≈≤≥≠^_/×·ημΩ%]", mtxt)
+                                _ALL_MATH_UNICODE_RE.search(mtxt)
                                 and not re.search(r"^[O0]\^\s*C\b", mtxt)
                             )
                             if not is_real_math:
@@ -2669,17 +2936,51 @@ class OfflineImageExtractor:
                                     or bool(re.search(r"\b[A-Za-z]\d?\s+[2~?\-]\s*\d+[.,]\d+", s))
                                 )
                             ):
+                                r_txt_chk, r_score_chk = "", 1.0
                                 try:
                                     rec_out, _ = self._rec_engine(crop_bgr)
                                     if rec_out and rec_out[0]:
-                                        r_txt = str(rec_out[0][0]).strip()
-                                        r_score = float(rec_out[0][1])
-                                        if r_txt and r_score >= 0.55:
-                                            if _PURE_SOURCE_PILL_RE.match(r_txt):
+                                        r_txt_chk = str(rec_out[0][0]).strip()
+                                        r_score_chk = float(rec_out[0][1])
+                                        if r_txt_chk and r_score_chk >= 0.55:
+                                            if _PURE_SOURCE_PILL_RE.match(r_txt_chk):
                                                 continue
-                                            s = _fuse_vietocr_and_rapidocr_line(s, r_txt)
+                                            s = _fuse_vietocr_and_rapidocr_line(s, r_txt_chk)
                                 except Exception:
                                     pass
+                                # Định tuyến thông minh sang 2D MathOCR cho box nội dung (đã sạch badge, KHÔNG tiếng Việt thuần)
+                                # khi VietOCR/RapidOCR trả ký tự lạ (`?`/`□`) hoặc độ tin cậy thấp tại vị trí có nét toán đặc biệt
+                                if (
+                                    use_2d_math
+                                    and self._math_engine is not None
+                                    and _should_route_crop_to_2d_math(
+                                        s,
+                                        rapid_text=r_txt_chk,
+                                        rapid_score=r_score_chk,
+                                        has_frac_bar=False,
+                                    )
+                                    and (
+                                        "?" in s
+                                        or "□" in s
+                                        or r_score_chk < 0.72
+                                        or bool(re.search(r"[√∫∑∏∂]", s))
+                                    )
+                                ):
+                                    try:
+                                        ch_m, cw_m = crop_bgr.shape[:2]
+                                        c_rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
+                                        m_list = self._math_engine.recognize_formulas_batch(
+                                            c_rgb, [(0, 0, cw_m, ch_m, 0, 0.90)]
+                                        )
+                                        m_cand = (m_list[0] if m_list else "").strip()
+                                        if (
+                                            m_cand
+                                            and not _is_mfr_hallucination("", m_cand)
+                                            and _ALL_MATH_UNICODE_RE.search(m_cand)
+                                        ):
+                                            s = m_cand
+                                    except Exception:
+                                        pass
                             boxes_with_text.append(
                                 (float(x0), float(y0), float(x1), float(y1), s)
                             )
