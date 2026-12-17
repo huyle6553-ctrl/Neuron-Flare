@@ -324,6 +324,53 @@ def fuzzy_repair_si_units(text: str, peer_context: str = "") -> str:
     return s
 
 
+# Tiền tố tiêu chuẩn kỹ thuật tổng quát cho sửa lỗi hình học `1 ↔ I/l` (ZERO hardcoding theo câu mẫu)
+_STD_CODE_PREFIX_RE = re.compile(
+    r"\b(IEEE|IEC|ISO(?:/IEC)?|EIA|TIA|ANSI|RFC|DIN|EN|RS|CAN|PROFIBUS|PROFINET|MODBUS)([\s\-/]+)([0-9Il]{2,6}(?:[.\-][0-9A-Za-zIl]{1,6})*)\b"
+)
+
+
+def repair_technical_standard_codes(text: str, peer_context: str = "") -> str:
+    """
+    Phần 2.4 — Sửa tổng quát lỗi OCR `1 ↔ I/l` trong mã chuẩn kỹ thuật có cấu trúc
+    (tiền tố chuẩn + số + hậu tố chữ hoa/phiên bản), KHÔNG hardcode theo đề mẫu:
+      - VD: `IEEE 802.IQ` -> `IEEE 802.1Q`, `IEEE 802.I1` -> `IEEE 802.11`,
+        `IEC 6I158` -> `IEC 61158`, `ISO/IEC 8802-I` -> `ISO/IEC 8802-1`,
+        `1EEE 802` -> `IEEE 802`, `1SO 7498` -> `ISO 7498`, `1Pv4` -> `IPv4`, `DP-Vl` -> `DP-V1`.
+    """
+    if not text:
+        return ""
+    s = text
+
+    # 1. Đầu chuẩn kỹ thuật bị đọc `I` -> `1` (`1EEE 802` -> `IEEE 802`, `1EC 6I158` -> `IEC 61158`, `1SO 7498` -> `ISO 7498`)
+    s = re.sub(
+        r"\b1(EEE|EC|SO(?:/IEC)?)(?=\s*[\-/]?\s*[0-9Il]*\d[0-9Il]+)",
+        r"I\1",
+        s,
+    )
+    s = re.sub(r"\b1(Pv[46])\b", r"I\1", s)
+
+    # 2. Chuẩn dạng số chấm + chữ hoa (`802.IQ` -> `802.1Q`, `802.I1` -> `802.11`, `802.l5` -> `802.15`)
+    s = re.sub(r"\b(\d{3,5}\.)([Il])([A-Z0-9])\b", r"\g<1>1\3", s)
+
+    # 3. Sau tiền tố tiêu chuẩn (`IEEE`, `IEC`, `ISO`, `RS`...), sửa `I`/`l` kẹp cạnh chữ số hoặc sau `-` cuối mã thành `1`
+    def _fix_std_num(m: re.Match[str]) -> str:
+        prefix, sep, code = m.group(1), m.group(2), m.group(3)
+        fixed = re.sub(r"(?<=\d)[Il]|[Il](?=\d)", "1", code)
+        fixed = re.sub(r"(\d+)-([Il])$", r"\g<1>-1", fixed)
+        return f"{prefix}{sep}{fixed}"
+
+    s = _STD_CODE_PREFIX_RE.sub(_fix_std_num, s)
+
+    # 4. Phiên bản `-Vl` -> `-V1` (và `-VI` -> `-V1` khi ngữ cảnh cùng câu có `-V0` / `-V2` hoặc `V1`)
+    s = re.sub(r"\b([A-Z]{2,8}-V)l\b", r"\g<1>1", s)
+    peer_all = f"{s}\n{peer_context}"
+    if re.search(r"-[Vv][02]\b", peer_all):
+        s = re.sub(r"\b([A-Z]{2,8}-V)I\b", r"\g<1>1", s)
+
+    return s
+
+
 def _is_binary_token(tok: str) -> bool:
     """Xác nhận token thực sự là chuỗi bit nhị phân (>= 5 ký tự `[01OIl|!]` và ít nhất 3 chữ số `0`/`1`)."""
     t = (tok or "").strip()
@@ -1355,17 +1402,50 @@ def normalize_math_and_ocr_text(text: str) -> str:
     s = re.sub(r"(\d,\d+)\s+%", r"\1%", s)
 
     # 4. Chuẩn hóa hình thái chỉ số dưới tổng quát (1 chữ cái đơn + hậu tố kỹ thuật tiêu chuẩn trước toán tử/số)
+    # CẤM tuyệt đối biến các từ viết tắt in hoa (`HD`, `CRC`, `STP`, `ACK`, `TCP`, `DIN`, `PIN`, `SIN`, `CAN`, `LIN`, `MIN`, `MAX`...) thành chỉ số dưới (`H_D`)!
     _GENERIC_SUB_SUFFIX = (
         r"(?:min|max|avg|nom|eff|ref|sys|err|cut|in|out|th|eq|tot|net|bit|slot|prop|frame|trans|mtbf|mttf|od)"
     )
-    s = re.sub(rf"\b([A-Za-zηεμΩ])\s+({_GENERIC_SUB_SUFFIX})\b(?=\s*[=≈<>≤≥?\-–−/,)\d]|$)", r"\1_\2", s, flags=re.IGNORECASE)
-    s = re.sub(rf"\b([A-Za-zη])({_GENERIC_SUB_SUFFIX})\b(?=\s*[=≈<>≤≥?\-–−\d]|$)", r"\1_\2", s)
-    s = re.sub(r"\b([A-Z])\s+([A-Z])\b(?=\s*[=≈<>≤≥/,\d])", r"\1_\2", s)
+    _NO_SUBSCRIPT_WORDS = frozenset({
+        "hd", "crc", "stp", "ack", "tcp", "udp", "ip", "plc", "can", "lin", "usb", "ttl", "mtu", "snr", "ber",
+        "lan", "wan", "mac", "osi", "din", "pin", "sin", "bin", "win", "fin", "min", "max", "cut", "net", "out",
+        "bit", "ref", "mod", "cod", "led", "red", "set", "get", "let", "met", "not", "dot", "lot", "hot", "pot",
+        "tot", "hit", "fit", "sit", "kit", "pit", "tin", "ton", "son", "ion", "con", "non", "but", "put", "gut",
+    })
+
+    def _safe_spaced_subscript(m: re.Match[str]) -> str:
+        base, suf = m.group(1), m.group(2)
+        joined_low = (base + suf).lower()
+        if joined_low in _NO_SUBSCRIPT_WORDS or (base + suf).upper() in _STANDARD_TECH_ACRONYMS:
+            return m.group(0)
+        # Chỉ ghép dạng chữ hoa+hoa khi hậu tố dài >= 3 (VD `T MTBF` -> `T_MTBF`), cấm ghép 2 ký tự như `H D` -> `H_D`
+        if base.isupper() and suf.isupper() and len(suf) < 3:
+            return m.group(0)
+        return f"{base}_{suf}"
+
+    def _safe_compact_subscript(m: re.Match[str]) -> str:
+        full = m.group(0)
+        if full.isupper() or full.lower() in _NO_SUBSCRIPT_WORDS or full.upper() in _STANDARD_TECH_ACRONYMS:
+            return full
+        return f"{m.group(1)}_{m.group(2)}"
+
+    s = re.sub(
+        rf"\b([A-Za-zηεμΩ])\s+({_GENERIC_SUB_SUFFIX})\b(?=\s*[=≈<>≤≥?\-–−/,)\d]|$)",
+        _safe_spaced_subscript,
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        rf"\b([A-Za-zη])({_GENERIC_SUB_SUFFIX})\b(?=\s*[=≈<>≤≥?\-–−\d]|$)",
+        _safe_compact_subscript,
+        s,
+    )
     # Gọn dấu phẩy kép (kể cả có khoảng trắng) bị OCR sinh ra (`66,,00%` / `57 , ,66%` -> `57,66%`)
     s = re.sub(r"(\d)\s*,\s*,+\s*(\d)", r"\1,\2", s)
 
-    # 5. Chuẩn hóa đơn vị đo SI / kỹ thuật bằng Fuzzy Matching (Levenshtein <= 2, ZERO hardcoding typo)
+    # 5. Chuẩn hóa đơn vị đo SI / kỹ thuật (Levenshtein <= 2) & sửa `1↔I` trong mã chuẩn kỹ thuật (ZERO hardcoding)
     s = re.sub(r"\b([kMG])?bit\s*['’`\s]\s*s\b", lambda m: f"{(m.group(1) or '')}bit/s", s, flags=re.IGNORECASE)
+    s = repair_technical_standard_codes(s, peer_context=s)
     s = fuzzy_repair_si_units(s, peer_context=s)
     s = s.replace("Ω", "Ω")
     s = re.sub(r"(\d+(?:[.,]\d+)?)\s*Ω", r"\1 Ω", s)
@@ -1530,15 +1610,9 @@ def normalize_math_and_ocr_text(text: str) -> str:
     s = re.sub(r"(?:^|(?<=[\s(\[=≈,;:]))\+-\s+(?=[A-Za-z0-9(])", "± ", s)
     s = re.sub(r"(?<=\b[A-Za-z])\+-(?=[A-Za-z0-9(])", " ± ", s)
     s = re.sub(r"(?:^|(?<=[\s(\[=≈,;:]))\+-(?=\d|[A-Za-z(])", "±", s)
-    # Khôi phục mũi tên `→` bị VietOCR đọc thành ` ? ` giữa dòng (VD: `Bus trường ? Bus hệ thống`)
+    # Khôi phục mũi tên `→` bị VietOCR đọc thành ` ? ` giữa dòng (VD: `Bus trường ? Bus hệ thống`).
+    # CẤM TUYỆT ĐỐI đổi dấu gạch ngang văn bản (`—`, `–`, `-`) thành mũi tên `→` (chỉ đổi `->` / `\rightarrow` / `\to` ở `math_normalizer.py`)!
     s = re.sub(r"(?<=[A-Za-zÀ-ỹ0-9])\s+\?\s+(?=[A-ZÀ-Ỹa-zà-ỹ])", " → ", s)
-    # Nếu dòng đã có mũi tên `→` HOẶC có >= 2 dấu ` - ` nối chuỗi các cụm viết hoa (VD: `Bus hệ thống - Bus trường - Mạng công ty`) -> đổi sang ` → `
-    norm_arrow_lines: List[str] = []
-    for ln in s.split("\n"):
-        if " → " in ln or len(re.findall(r"(?<=[A-Za-zÀ-ỹ0-9])\s+[-–—]\s+(?=[A-ZÀ-Ỹ])", ln)) >= 2:
-            ln = re.sub(r"(?<=[A-Za-zÀ-ỹ0-9])\s+[-–—]\s+(?=[A-ZÀ-Ỹ])", " → ", ln)
-        norm_arrow_lines.append(ln)
-    s = "\n".join(norm_arrow_lines)
     # Gọn khoảng trắng thừa trong từng dòng (giữ nguyên xuống dòng)
     s = "\n".join(re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in s.split("\n"))
     return s.strip()
@@ -4392,7 +4466,14 @@ class OfflineImageExtractor:
                         ch_r, cw_r = cb_raw.shape[:2]
                         if ch_r < 6 or cw_r < 6:
                             continue
-                        scale_p2 = 2.0 if ch_r < 72 else 1.5
+                        # Phần 2.4: Phóng đại 3x INTER_CUBIC cho vùng chứa số mũ khoa học / chuỗi bit để đọc sắc nét
+                        has_exp_or_bit_cue = bool(
+                            re.search(r"10\s*[?%^/\-–−1lI|]\s*-?\d|[01OIl|!]{5,}", p1_t)
+                        )
+                        if has_exp_or_bit_cue and ch_r < 84 and cw_r < 900:
+                            scale_p2 = 3.0
+                        else:
+                            scale_p2 = 2.0 if ch_r < 72 else 1.5
                         up_p2 = cv2.resize(
                             cb_raw,
                             (max(int(round(cw_r * scale_p2)), 1), max(int(round(ch_r * scale_p2)), 1)),
@@ -5269,11 +5350,14 @@ def _repair_options_math_from_question_context(
             if not re.search(r"10\^-\d{1,2}\b", val) and re.search(r"\b10\^([4-9]|1[0-5])\b", val):
                 opts_fixed[k] = re.sub(r"\b10\^([4-9]|1[0-5])\b", r"10^-\1", val)
 
-    # 0e. Chuẩn hóa đơn vị đo SI / kỹ thuật bằng Fuzzy Matching (Levenshtein <= 2, ưu tiên đơn vị xuất hiện trong cùng câu)
+    # 0e. Chuẩn hóa đơn vị đo SI / kỹ thuật (Levenshtein <= 2) & sửa `1↔I` trong mã chuẩn kỹ thuật
     peer_all = q_fixed + "\n" + "\n".join(opts_fixed.values())
-    q_fixed = fuzzy_repair_si_units(q_fixed, peer_context=peer_all)
+    q_fixed = fuzzy_repair_si_units(repair_technical_standard_codes(q_fixed, peer_context=peer_all), peer_context=peer_all)
     for k, val in list(opts_fixed.items()):
-        opts_fixed[k] = fuzzy_repair_si_units(val, peer_context=peer_all)
+        opts_fixed[k] = fuzzy_repair_si_units(
+            repair_technical_standard_codes(val, peer_context=peer_all),
+            peer_context=peer_all,
+        )
 
     # 1. Trích xuất động mọi ký hiệu biến có chỉ số hoặc định danh toán học từ câu hỏi
     q_vars: List[str] = []
@@ -6273,18 +6357,252 @@ def _try_synthesize_implicit_tf_item(
     }
 
 
+# ==============================================================================
+# PHẦN 1.1: TÁCH NHÃN PHƯƠNG ÁN BỊ DÍNH SÁT KHÔNG KHOẢNG TRẮNG (CHẠY TRƯỚC MATH NORMALIZER)
+# ==============================================================================
+
+_DOTTED_ABBREV_BEFORE_RE = re.compile(
+    r"(?:(?:^|[^A-Za-z0-9À-ỹ])[A-Za-z]\.|\b(?:e\.g|i\.e|v\.v|a\.m|p\.m|etc|vs|dr|mr|ms|prof|fig|no|st)\.)$",
+    re.IGNORECASE,
+)
+
+_GLUED_OPT_CAND_RE = re.compile(
+    r"(?:"
+    r"(?:\*{2}|__)(?:\(([A-Da-d])\)|\[([A-Da-d])\]|([A-Da-d])\s*([.):]))(?:\*{2}|__)"
+    r"|\(([A-Da-d])\)"
+    r"|\[([A-Da-d])\]"
+    r"|([A-Da-d])\s*([.):])"
+    r")(?=\s*\S)"
+)
+
+_GLUED_NUM_CAND_RE = re.compile(r"([1-4])\s*([.):])(?=\s+\S)")
+
+_GLUED_Q_BOUNDARY_RE = re.compile(
+    r"(?<=[^\n\s])(?:\s*)(?=(?:Câu(?:\s+hỏi)?|Cau(?:\s+hoi)?|Question|Bài|Bai)\s*\d+\s*[.:)\-]\s*\S)",
+    re.IGNORECASE,
+)
+
+
+def _split_glued_options_single_block(block: str) -> str:
+    """
+    Chèn `\\n` trước chuỗi nhãn phương án đơn điệu tăng dần (`A -> B -> C -> D`, `A -> B`, hoặc `1 -> 2 -> 3 -> 4`)
+    bị dính sát sau dấu câu/ngoặc/ký hiệu toán/chữ cuối từ (`?A. `, `)A. `, `:A. `, `.B. `, `.C. `,
+    `UTP.D. `, `byte.B. `, `$A. `, `**A.**`, `(A)`, `[A]`, `a)`, `1. ... 2. ... 3. ... 4.`).
+    Chống cắt nhầm tuyệt đối: `U.S.A.`, `e.g.`, `i.e.`, `v.v.`, `802.1Q`, `DP-V1`, `trạm A.`, `cổng B:`, `hình C.`, `bảng D.`, `lớp A.`.
+    """
+    s = (block or "").replace("\r\n", "\n").replace("\r", "\n")
+    if len(s.strip()) < 10:
+        return s
+
+    # 1. Quét toàn bộ ứng viên nhãn chữ cái A-D hợp lệ (không cắt trong chữ viết tắt/mã chuẩn/danh từ giả)
+    cand_hits: List[Tuple[str, int, int]] = []
+    for m in _GLUED_OPT_CAND_RE.finditer(s):
+        start = m.start()
+        end = m.end()
+        letter = (
+            m.group(1) or m.group(2) or m.group(3) or m.group(5) or m.group(6) or m.group(7)
+        ).upper()
+        is_wrapped = bool(m.group(1) or m.group(2) or m.group(3) or m.group(5) or m.group(6))
+        delim = m.group(4) or m.group(8) or ""
+
+        prev_txt = s[:start]
+        prev_ch = prev_txt[-1] if prev_txt else ""
+
+        # Guard 1: Không bao giờ cắt ngay giữa chữ/số/gạch nối liền trừ khi nhãn có vỏ bọc `**A.**` / `(A)` / `[A]`
+        # hoặc đứng sau dấu câu/ngoặc/ký hiệu toán/khoảng trắng (`?`, `)`, `:`, `.`, `$`, `*`, `\s`, `|`, `»`, `"`, `”`)
+        if prev_ch:
+            if is_wrapped:
+                # Cho phép dính ngay sau chữ/dấu câu (`Câu hỏi?(A)`, `byte.**B.**`), nhưng cấm giữa từ viết tắt/code có `-`
+                if prev_ch == "-" and m.group(5) is None and m.group(6) is None:
+                    continue
+            else:
+                if prev_ch not in " \t\n?!:;)]}.$*»”\"'|,":
+                    continue
+                # Với chữ thường `a)` / `b)` dính liền sau dấu `.` mà không có khoảng trắng -> cẩn thận từ viết tắt,
+                # nhưng vẫn cho phép `a)` sau `?`, `)`, `:`, `.`, whitespace!
+                if delim == "." and prev_ch == "." and _DOTTED_ABBREV_BEFORE_RE.search(prev_txt):
+                    continue
+                if prev_ch == "." and _DOTTED_ABBREV_BEFORE_RE.search(prev_txt):
+                    continue
+                # Guard chữ cái `A.` nằm trong từ viết tắt chấm như `U.S.A.` (nhưng KHÔNG chặn đơn vị dính số như `15m.B.`)
+                if prev_ch == "." and len(prev_txt) >= 2 and prev_txt[-2].isalpha():
+                    # Kiểm tra có phải cụm viết tắt 1 chữ cái chấm như `U.S.` (single letter before dot, preceded by non-alnum)
+                    if len(prev_txt) == 2 or not prev_txt[-3].isalnum():
+                        continue
+                # Guard phiên bản/mã chuẩn có chữ cái dính sau số chấm (`802.1a.`, `DP-V1`)
+                if prev_ch == "." and re.search(r"\b\d{2,4}\.\d*$", prev_txt):
+                    continue
+
+        # Guard 2: Danh từ đứng liền trước (`trạm A.`, `cổng B:`, `hình C.`, `bảng D.`, `lớp A.`)
+        if prev_txt and _FALSE_OPT_PRECEDING_NOUN_RE.search(prev_txt):
+            continue
+
+        # Guard 3: Nhãn dạng `A.`/`B.`/`C.`/`D.` dính trong câu (không khoảng trắng sau dấu chấm):
+        # nếu không có khoảng trắng sau dấu `.` và ký tự sau là dấu `.` -> tránh cắt `...`
+        after_txt = s[end:]
+        if not is_wrapped and delim == "." and after_txt and after_txt[0] == ".":
+            continue
+        # Tránh cắt `U.S.A.` khi phần trước kết thúc bằng `U.S.` (non-alnum + 1 letter + `.`)
+        if not is_wrapped and delim == "." and re.search(r"(?:^|[^A-Za-z0-9À-ỹ])[A-Za-z]\.$", prev_txt):
+            continue
+
+        cand_hits.append((letter, start, end))
+
+    # 2. Tìm chuỗi đơn điệu tốt nhất: ưu tiên trọn bộ `A -> B -> C -> D` (gần cuối khối nhất để tránh trùng chữ cái trong đề)
+    chosen_seq: Optional[List[Tuple[str, int, int]]] = None
+    expected4 = ("A", "B", "C", "D")
+    for si, (lt, _, _) in enumerate(cand_hits):
+        if lt != "A":
+            continue
+        seq = [cand_hits[si]]
+        for j in range(si + 1, len(cand_hits)):
+            if len(seq) < 4 and cand_hits[j][0] == expected4[len(seq)]:
+                # Kiểm tra phương án trước đó có nội dung thực không rỗng
+                prev_end = seq[-1][2]
+                seg_body = s[prev_end : cand_hits[j][1]].strip()
+                if not seg_body:
+                    continue
+                seq.append(cand_hits[j])
+                if len(seq) == 4:
+                    break
+        if len(seq) == 4:
+            last_body = s[seq[-1][2] :].strip()
+            if last_body:
+                chosen_seq = seq
+
+    # Nếu không có trọn bộ 4 phương án, thử chuỗi 2 phương án `A -> B` (chủ yếu Đúng/Sai hoặc 2 lựa chọn)
+    if chosen_seq is None:
+        for si, (lt, _, _) in enumerate(cand_hits):
+            if lt != "A":
+                continue
+            for j in range(si + 1, len(cand_hits)):
+                if cand_hits[j][0] == "B":
+                    has_cd_after = any(cand_hits[k][0] in ("C", "D") for k in range(j + 1, len(cand_hits)))
+                    if has_cd_after:
+                        break
+                    body_a = s[cand_hits[si][2] : cand_hits[j][1]].strip()
+                    body_b = s[cand_hits[j][2] :].strip()
+                    if body_a and body_b:
+                        chosen_seq = [cand_hits[si], cand_hits[j]]
+                    break
+
+    if chosen_seq is not None:
+        # Chỉ chèn `\n` trước các vị trí chưa ở đầu dòng (và KHÔNG cắt giữa tiền tố radio đầu dòng như `O. B.`, `0. C.`, `• D.`!)
+        _line_start_prefix_re = re.compile(
+            r"^(?:[0OoDQCGc○●◉◯☐☑✓□▢■▪•*\-][.)]?|\[[ xX✓✔]?\]|\(\s*\)|(?:đáp\s*án|phương\s*án|lựa\s*chọn))$",
+            re.IGNORECASE,
+        )
+        split_positions = [pos for _, pos, _ in chosen_seq]
+        parts: List[str] = []
+        cursor = 0
+        for pos in split_positions:
+            seg = s[cursor:pos]
+            last_nl = s.rfind("\n", 0, pos)
+            line_before = s[last_nl + 1 : pos].strip()
+            if not line_before or _line_start_prefix_re.fullmatch(line_before):
+                parts.append(seg)
+            elif seg and not seg.endswith("\n"):
+                parts.append(seg.rstrip(" \t"))
+                parts.append("\n")
+            else:
+                parts.append(seg)
+            cursor = pos
+        parts.append(s[cursor:])
+        return "".join(parts)
+
+    # 3. Dự phòng cho chuỗi số dính nhãn `1. ... 2. ... 3. ... 4. ...` (cấm cắt IP `192.168.1.2` / `802.1.2`)
+    num_hits: List[Tuple[str, int, int]] = []
+    for m in _GLUED_NUM_CAND_RE.finditer(s):
+        start = m.start()
+        prev_txt = s[:start]
+        prev_ch = prev_txt[-1] if prev_txt else ""
+        if prev_ch and prev_ch not in " \t\n?!:;)]}.$*»”\"'|":
+            continue
+        if re.search(r"\d\.$", prev_txt):
+            continue
+        num_hits.append((m.group(1), start, m.end()))
+
+    chosen_num: Optional[List[Tuple[str, int, int]]] = None
+    expected_num = ("1", "2", "3", "4")
+    for si, (dg, _, _) in enumerate(num_hits):
+        if dg != "1" or num_hits[si][1] < 8:
+            continue
+        seq_n = [num_hits[si]]
+        for j in range(si + 1, len(num_hits)):
+            if len(seq_n) < 4 and num_hits[j][0] == expected_num[len(seq_n)]:
+                if s[seq_n[-1][2] : num_hits[j][1]].strip():
+                    seq_n.append(num_hits[j])
+                    if len(seq_n) == 4:
+                        break
+        if len(seq_n) == 4 and s[seq_n[-1][2] :].strip():
+            chosen_num = seq_n
+
+    if chosen_num is not None:
+        parts_n: List[str] = []
+        cursor = 0
+        for _, pos, _ in chosen_num:
+            seg = s[cursor:pos]
+            if seg and not seg.endswith("\n"):
+                parts_n.append(seg.rstrip(" \t"))
+                parts_n.append("\n")
+            else:
+                parts_n.append(seg)
+            cursor = pos
+        parts_n.append(s[cursor:])
+        return "".join(parts_n)
+
+    return s
+
+
+def split_glued_options(text: str) -> str:
+    """
+    Phần 1.1.2 — Bộ tách nhãn bị dính sát không khoảng trắng (chạy TRƯỚC `clean_raw_markup` & `math_normalizer`):
+      - Tách trước ranh giới nhiều câu nối tiếp (`...240 Ω.Câu 2.` / `...Question 2.`).
+      - Chèn `\\n` trước chuỗi nhãn đơn điệu tăng dần `A -> B -> C -> D` (hoặc `A -> B`, `1 -> 2 -> 3 -> 4`)
+        trên từng khối câu hỏi với đầy đủ False-Positive Guards.
+    """
+    if not text or len(text.strip()) < 10:
+        return text or ""
+    s = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    # Chèn `\n` nếu tiêu đề `Câu N.` / `Bài N.` / `Question N.` bị dính vào cuối phương án D của câu trước
+    s = _GLUED_Q_BOUNDARY_RE.sub("\n", s)
+
+    q_matches = list(_QUESTION_HEADER_RE.finditer(s))
+    if len(q_matches) >= 2:
+        out_blocks: List[str] = []
+        if q_matches[0].start() > 0:
+            lead = s[: q_matches[0].start()].strip()
+            if lead:
+                out_blocks.append(_split_glued_options_single_block(lead))
+        for i, m in enumerate(q_matches):
+            end_i = q_matches[i + 1].start() if i + 1 < len(q_matches) else len(s)
+            out_blocks.append(_split_glued_options_single_block(s[m.start() : end_i].strip()))
+        return "\n".join(out_blocks)
+
+    return _split_glued_options_single_block(s)
+
+
+# Tiêu đề câu hỏi đánh số đầu dòng (`1. Câu hỏi...`, `2. Câu hỏi...`) — chỉ kích hoạt an toàn khi mỗi khối là câu hỏi hoàn chỉnh!
+_NUMBERED_QUESTION_HEADER_RE = re.compile(
+    r"(?m)^\s*(\d{1,3})\.\s+(?=[A-ZÀ-Ỹ(\[])"
+)
+
+
 def _parse_single_question_block(
     block_text: str,
     default_id: str = "Câu 1",
 ) -> Optional[Dict[str, Any]]:
     """
     Bộ tách câu hỏi & phương án tổng quát (Bước 3 — thống nhất cho Text / DOCX / PDF / Ảnh OCR):
+      - Chạy `split_glued_options` TRƯỚC `math_normalizer` để bảo toàn mọi nhãn dính sát (`?A.`, `.B.`, `UTP.D.`, `$A.`, `**A.**`).
       - Gỡ nhãn kép radio (`D. A.`, `O. B.`, `0) C.`, `• D.`), Markdown (`**A.**`), `(A)`, `[A]`, `a)`, `1..4`.
       - Chống nhãn giả nằm giữa câu (`trạm A.`, `cổng B:`, `lớp C.`, `nhóm D.`) & khóa chuỗi tăng dần (Monotonic).
       - Hỗ trợ cả lưới 2 cột N-order (`A., C., B., D.`) -> tự sắp xếp về chuẩn `A -> B -> C -> D`.
       - Bảo toàn 100% phương án nhiều dòng (2–4 dòng/phương án) và dừng ngay khi gặp tiêu đề `Câu N.` mới.
       - Tự phục hồi 1 nhãn bị khuyết (VD mất `B.` giữa `A.` và `C.`), Đúng/Sai không nhãn, và ghi `option_parse_debug`.
     """
+    # Chạy `split_glued_options` TRƯỚC `normalize_math_and_ocr_text` để không làm mất ranh giới `$A.` / `**A.**` / `?A.`
+    un_glued_block = split_glued_options(block_text or "")
     # Đếm trước các dòng nhãn kép radio & phát hiện bố cục inline trong bản gốc trước khi `normalize_math_and_ocr_text` tách dòng
     raw_lines_orig = [ln.strip() for ln in (block_text or "").splitlines() if ln.strip()]
     raw_radio_stripped = sum(
@@ -6296,7 +6614,7 @@ def _parse_single_question_block(
         if len(_split_inline_abcd_single_line(ln)) >= 2 or len(_split_inline_two_column_line(ln)) >= 2
     )
     raw_detected_inline = raw_inline_lines == 1
-    text = normalize_math_and_ocr_text(block_text)
+    text = normalize_math_and_ocr_text(un_glued_block)
     if not text or len(text) < 8:
         return None
 
@@ -6310,12 +6628,17 @@ def _parse_single_question_block(
         q_id = f"Câu {hdr_m.group(1)}"
         text = text[hdr_m.end() :].strip()
     else:
-        text = re.sub(
-            r"^\s*(?:Câu\s*hỏi|Cau\s*hoi|Đề\s*bài|De\s*bai|Question)\s*[:.\-]\s*",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        ).strip()
+        num_hdr_m = re.match(r"^\s*(\d{1,3})\.\s+(?=[A-ZÀ-Ỹ(\[])", text)
+        if num_hdr_m and re.search(r"(?m)^\s*[A-Da-d]\s*[.):]\s*\S", text):
+            q_id = f"Câu {num_hdr_m.group(1)}"
+            text = text[num_hdr_m.end() :].strip()
+        else:
+            text = re.sub(
+                r"^\s*(?:Câu\s*hỏi|Cau\s*hoi|Đề\s*bài|De\s*bai|Question)\s*[:.\-]\s*",
+                "",
+                text,
+                flags=re.IGNORECASE,
+            ).strip()
 
     # Dừng ngay nếu trong khối vô tình còn dính tiêu đề câu hỏi mới (`Câu N.` / `Bài N.` / `Question N.`)
     inner_lines = text.splitlines()
@@ -6479,27 +6802,51 @@ def _parse_single_question_block(
 def parse_questions_from_text(raw_text: str) -> List[Dict[str, Any]]:
     """
     Tách toàn bộ các câu hỏi (1 câu hoặc nhiều câu, VD 10 câu trong `Sample-AI4I-Hackathon.docx`)
-    từ văn bản thô — giữ nguyên cấu trúc đoạn (dòng trống) và tiền tố radio cho từng khối câu
-    để `_parse_single_question_block` phục hồi nhãn khuyết & ghi `option_parse_debug` chuẩn xác.
+    từ văn bản thô — tách ranh giới câu nối tiếp trước, rồi giao từng khối nguyên vẹn cho
+    `_parse_single_question_block` (chạy `split_glued_options` TRƯỚC `math_normalizer`,
+    hỗ trợ `^Câu N.` / `^Bài N.` / `^Question N.` / `^N. [A-ZÀ-Ỹ]`, giữ nguyên `layout_type` & radio count).
     """
     if not raw_text or len(raw_text.strip()) < 10:
         return []
 
-    pre_text = clean_raw_markup(raw_text)
-    header_matches = list(_QUESTION_HEADER_RE.finditer(pre_text))
+    pre_boundary = _GLUED_Q_BOUNDARY_RE.sub("\n", str(raw_text).replace("\r\n", "\n").replace("\r", "\n"))
+    header_matches = list(_QUESTION_HEADER_RE.finditer(pre_boundary))
 
     items: List[Dict[str, Any]] = []
     if len(header_matches) >= 1:
         for i, m in enumerate(header_matches):
             start = m.start()
-            end = header_matches[i + 1].start() if i + 1 < len(header_matches) else len(pre_text)
-            block = pre_text[start:end].strip()
+            end = header_matches[i + 1].start() if i + 1 < len(header_matches) else len(pre_boundary)
+            block = pre_boundary[start:end].strip()
             parsed = _parse_single_question_block(block, default_id=f"Câu {m.group(1)}")
             if parsed:
                 items.append(parsed)
+    else:
+        # Hỗ trợ đề nhiều câu đánh số đầu dòng `1. <Câu hỏi>...\nA. ...\n2. <Câu hỏi>...\nA. ...`
+        # CHỈ tách khi có >= 2 khối đánh số mà mỗi khối thực sự chứa nhãn phương án `A.`/`B.` (không cắt nhầm phương án `1..4`)!
+        num_hdrs = list(_NUMBERED_QUESTION_HEADER_RE.finditer(pre_boundary))
+        if len(num_hdrs) >= 2:
+            cand_blocks: List[Tuple[str, str]] = []
+            valid_mcq_blocks = 0
+            for i, m in enumerate(num_hdrs):
+                start = m.start()
+                end = num_hdrs[i + 1].start() if i + 1 < len(num_hdrs) else len(pre_boundary)
+                blk = pre_boundary[start:end].strip()
+                cand_blocks.append((m.group(1), blk))
+                chk_blk = split_glued_options(blk)
+                if re.search(r"(?m)^\s*(?:\*{1,2})?(?:\([Aa]\)|\[[Aa]\]|[Aa]\s*[.):])(?:\*{1,2})?\s*\S", chk_blk) and re.search(
+                    r"(?m)^\s*(?:\*{1,2})?(?:\([Bb]\)|\[[Bb]\]|[Bb]\s*[.):])(?:\*{1,2})?\s*\S", chk_blk
+                ):
+                    valid_mcq_blocks += 1
+            if valid_mcq_blocks >= 2:
+                for q_num, blk in cand_blocks:
+                    parsed = _parse_single_question_block(blk, default_id=f"Câu {q_num}")
+                    if parsed:
+                        items.append(parsed)
+
     if not items:
-        # Không có tiêu đề "Câu N." -> thử tách như 1 câu trắc nghiệm đơn (ảnh chụp 1 câu)
-        single = _parse_single_question_block(pre_text, default_id="Câu 1")
+        # Không có tiêu đề nhiều câu -> thử tách như 1 câu trắc nghiệm đơn
+        single = _parse_single_question_block(pre_boundary, default_id="Câu 1")
         if single:
             items.append(single)
 

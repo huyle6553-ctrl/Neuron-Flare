@@ -4,37 +4,37 @@
   "all_passed": true,
   "passed_count": 9,
   "total_checks": 9,
-  "total_elapsed_sec": 78.86,
+  "total_elapsed_sec": 80.97,
   "checks": [
     {
       "step": "1. Python Syntax (py_compile all modules)",
       "passed": true,
       "returncode": 0,
-      "elapsed_sec": 0.2
+      "elapsed_sec": 0.21
     },
     {
       "step": "2. Hardware Profile & A30/L40S VRAM Matrix",
       "passed": true,
       "returncode": 0,
-      "elapsed_sec": 1.43
+      "elapsed_sec": 1.45
     },
     {
       "step": "3. Rule Compliance (<=7B, 0 Cloud, Clean)",
       "passed": true,
       "returncode": 0,
-      "elapsed_sec": 1.65
+      "elapsed_sec": 1.64
     },
     {
       "step": "4. Gate 1 — Data & 0-Token Profiling",
       "passed": true,
       "returncode": 0,
-      "elapsed_sec": 15.3
+      "elapsed_sec": 14.72
     },
     {
       "step": "5. Gate 2 — GPU Retrieval & Rerank Recall",
       "passed": true,
       "returncode": 0,
-      "elapsed_sec": 12.6
+      "elapsed_sec": 12.78
     },
     {
       "step": "6. Stage B — 4 RAG Innovations Unit Suite",
@@ -46,19 +46,19 @@
       "step": "7. Stage C — QLoRA Dry-Run & Leak Check",
       "passed": true,
       "returncode": 0,
-      "elapsed_sec": 0.07
+      "elapsed_sec": 0.09
     },
     {
       "step": "8. Gate 4 — FastAPI + Tab + List Options",
       "passed": true,
       "returncode": 0,
-      "elapsed_sec": 22.05
+      "elapsed_sec": 23.54
     },
     {
       "step": "9. Multimodal PA1 — Image + Text (4 Real Imgs)",
       "passed": true,
       "returncode": 0,
-      "elapsed_sec": 25.46
+      "elapsed_sec": 26.46
     }
   ]
 }

@@ -35,8 +35,8 @@ from src.multimodal_input import (
     merge_image_context_into_contexts,
     parse_input_bytes,
 )
-from src.rag_innovations import detect_question_mode
-from src.retriever import HybridRetriever
+from src.rag_innovations import classify_question_type, detect_question_mode
+from src.retriever import HybridRetriever, should_use_per_option_evidence
 from src.runtime import LETTERS, normalize_mcq_options
 
 logger = setup_logger("ExamRunner")
@@ -255,7 +255,15 @@ def run_exam_submission(
 
         for start_i in range(0, len(pending), eff_bs):
             chunk = pending[start_i : start_i + eff_bs]
-            valid_entries: List[Tuple[Dict[str, Any], Dict[str, str], List[Dict[str, Any]], str]] = []
+            valid_entries: List[
+                Tuple[
+                    Dict[str, Any],
+                    Dict[str, str],
+                    List[Dict[str, Any]],
+                    str,
+                    Optional[Dict[str, List[Dict[str, Any]]]],
+                ]
+            ] = []
             errors: Dict[str, str] = {}
 
             for it in chunk:
@@ -286,10 +294,29 @@ def run_exam_submission(
                     q_mode = detect_question_mode(it["question"], norm_opts) if raw_qm == "auto" else raw_qm
                     if len(norm_opts) == 2:
                         q_mode = "true_false"
+                    q_type_i = classify_question_type(it["question"], norm_opts)[0]
                     ret_q = f"{it['question']}\n{img_ctx[:600]}" if img_ctx else it["question"]
-                    rag_ctxs = retriever.retrieve(query=ret_q, options=norm_opts, question_mode=q_mode)
+                    rag_ctxs = retriever.retrieve(
+                        query=ret_q,
+                        options=norm_opts,
+                        question_mode=q_mode,
+                        mode=mode,
+                        q_type=q_type_i,
+                    )
+                    per_opt_ctxs = (
+                        retriever.retrieve_per_option_evidence(
+                            query=it["question"],
+                            options=norm_opts,
+                            base_contexts=rag_ctxs,
+                            extra_top_k=2,
+                        )
+                        if should_use_per_option_evidence(
+                            it["question"], norm_opts, question_mode=q_mode, q_type=q_type_i
+                        )
+                        else None
+                    )
                     ctxs = merge_image_context_into_contexts(rag_ctxs, img_ctx, img_name)
-                    valid_entries.append((it, norm_opts, ctxs, q_mode))
+                    valid_entries.append((it, norm_opts, ctxs, q_mode, per_opt_ctxs))
                 except Exception as exc:
                     logger.warning("Câu id=%s không hợp lệ (%s) -> dự phòng an toàn đáp án A.", sid, exc)
                     errors[sid] = str(exc)
@@ -298,25 +325,30 @@ def run_exam_submission(
             if valid_entries:
                 try:
                     if len(valid_entries) > 1 and llm_engine.backend == "vllm":
-                        payload = [(it["question"], opts, ctxs) for it, opts, ctxs, _ in valid_entries]
-                        q_modes = [qm for _, _, _, qm in valid_entries]
+                        payload = [(it["question"], opts, ctxs) for it, opts, ctxs, _, _ in valid_entries]
+                        q_modes = [qm for _, _, _, qm, _ in valid_entries]
+                        opt_ctxs_list = [po for _, _, _, _, po in valid_entries]
                         batch_preds = llm_engine.answer_mcq_batch(
-                            payload, mode=mode, question_modes=q_modes
+                            payload,
+                            mode=mode,
+                            question_modes=q_modes,
+                            option_contexts_list=opt_ctxs_list,
                         )
-                        for (it, _, _, _), pr in zip(valid_entries, batch_preds):
+                        for (it, _, _, _, _), pr in zip(valid_entries, batch_preds):
                             preds_map[str(it["id"])] = pr
                     else:
-                        for it, opts, ctxs, qm in valid_entries:
+                        for it, opts, ctxs, qm, po in valid_entries:
                             preds_map[str(it["id"])] = llm_engine.answer_mcq(
                                 question=it["question"],
                                 options=opts,
                                 contexts=ctxs,
                                 mode=mode,
                                 question_mode=qm,
+                                option_contexts=po,
                             )
                 except Exception as batch_err:
                     logger.error("Lỗi batch LLM (%s) -> chuyển sang chạy đơn lẻ từng câu.", batch_err)
-                    for it, opts, ctxs, qm in valid_entries:
+                    for it, opts, ctxs, qm, po in valid_entries:
                         sid = str(it["id"])
                         try:
                             preds_map[sid] = llm_engine.answer_mcq(
@@ -325,6 +357,7 @@ def run_exam_submission(
                                 contexts=ctxs,
                                 mode=mode,
                                 question_mode=qm,
+                                option_contexts=po,
                             )
                         except Exception as item_err:
                             errors[sid] = str(item_err)

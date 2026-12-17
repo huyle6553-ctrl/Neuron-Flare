@@ -158,20 +158,34 @@ ws          ::= [ \t\n\r]*
 
 SYSTEM_PROMPT_BINARY_CHECK = (
     "Bạn là chuyên gia kỹ thuật mạng máy tính và truyền thông công nghiệp. "
-    "Nhiệm vụ: đọc kỹ các đoạn ngữ cảnh tài liệu, câu hỏi và MỘT phương án cần kiểm tra, "
-    "sau đó quyết định phương án đó có ĐÚNG (thỏa mãn câu hỏi theo tài liệu) hay KHÔNG.\n"
-    "QUY TẮC BẮT BUỘC:\n"
-    "1. Nếu phương án liệt kê nhiều thành phần/giao thức (ví dụ 'A, B, C' hoặc 'X, Y và Z'), "
-    "phương án CHỈ ĐÚNG (Y) khi TẤT CẢ các thành phần trong đó đều thỏa mãn câu hỏi theo tài liệu. "
-    "Nếu có dù chỉ 1 thành phần sai hoặc thuộc lớp/nhóm khác -> PHẢI trả lời N.\n"
-    "2. Chỉ trả về DUY NHẤT 1 chữ cái in hoa: Y hoặc N."
+    "Nhiệm vụ: đọc kỹ bằng chứng tài liệu ưu tiên, ngữ cảnh tham khảo, câu hỏi và MỘT phương án cần kiểm tra, "
+    "sau đó đánh giá trung lập xem phương án đó có ĐÚNG (phù hợp với kiến thức tài liệu và thỏa mãn câu hỏi) hay KHÔNG.\n"
+    "QUY TẮC ĐÁNH GIÁ TRUNG LẬP:\n"
+    "1. Chọn Y nếu nội dung kỹ thuật của phương án phù hợp với tài liệu (bao gồm cả cách diễn đạt tương đương hoặc tóm gọn đúng bản chất).\n"
+    "2. Chọn N nếu phương án mâu thuẫn với tài liệu, sai thông số/bản chất, hoặc chứa thành phần thuộc lớp/nhóm khác khi phương án liệt kê nhiều mục.\n"
+    "3. Chỉ trả về DUY NHẤT 1 chữ cái in hoa: Y hoặc N."
 )
 
 SYSTEM_PROMPT_BINARY_COT = (
     "Bạn là chuyên gia kỹ thuật mạng máy tính và truyền thông công nghiệp. "
-    "Hãy kiểm tra TỪNG thành phần trong phương án được nêu so với ngữ cảnh tài liệu. "
-    "Chỉ chọn \"Y\" nếu TẤT CẢ các thành phần đều thỏa mãn câu hỏi; nếu có bất kỳ thành phần nào sai hoặc thuộc nhóm/lớp khác thì chọn \"N\".\n"
+    "Đánh giá trung lập xem phương án được nêu có đúng và nhất quán với tài liệu hay không "
+    "(chấp nhận diễn đạt lại đúng bản chất; chỉ chọn \"N\" nếu sai bản chất, mâu thuẫn tài liệu, hoặc có mục sai trong danh sách liệt kê).\n"
     'Trả về DUY NHẤT JSON: {"reasoning": "giải thích tiếng Việt dưới 45 từ", "verdict": "Y" hoặc "N"}.'
+)
+
+SYSTEM_PROMPT_NEGATION_FACT_CHECK = (
+    "Bạn là chuyên gia kỹ thuật mạng máy tính và truyền thông công nghiệp. "
+    "LƯU Ý QUAN TRỌNG: Câu hỏi gốc đang hỏi tìm ý SAI / KHÔNG ĐÚNG / KHÔNG THUỘC / NGOẠI TRỪ. "
+    "Nhiệm vụ của bạn lúc này là BỎ QUA từ phủ định trong câu hỏi và CHỈ kiểm định độc lập bản thân MỘT phương án:\n"
+    "- Nếu nội dung kỹ thuật của phương án là ĐÚNG SỰ THẬT / CÓ THUỘC chủ đề theo tài liệu -> trả lời Y.\n"
+    "- Nếu nội dung kỹ thuật của phương án là SAI SỰ THẬT / MÂU THUẪN TÀI LIỆU / KHÔNG THUỘC chủ đề -> trả lời N.\n"
+    "CHỈ trả về DUY NHẤT 1 chữ cái in hoa: Y hoặc N."
+)
+
+SYSTEM_PROMPT_BINARY_LABEL_SWAP = (
+    "Bạn là chuyên gia kỹ thuật mạng máy tính và truyền thông công nghiệp. "
+    "Đánh giá trung lập dựa trên bằng chứng tài liệu xem phương án được nêu có ĐÚNG (thỏa mãn câu hỏi, kể cả diễn đạt lại đúng bản chất) hay SAI, "
+    "rồi chọn đúng chữ cái A hoặc B tương ứng với 2 lựa chọn đã cho. CHỈ trả về DUY NHẤT 1 chữ cái in hoa: A hoặc B."
 )
 
 SYSTEM_PROMPT_TRUE_FALSE = (
@@ -263,6 +277,39 @@ def _option_scores_from_logits(
         margin_k = float(raw_logits.get(k, 0.0) - best_other)
         out[k] = {"prob": round(float(probs[k]), 4), "margin": round(margin_k, 3)}
     return out
+
+
+def compute_negation_softmax_scores(
+    fact_margins: Dict[str, float],
+    temperature: float = 2.0,
+    keys: Tuple[str, ...] = LETTERS,
+) -> Tuple[str, Dict[str, Dict[str, float]]]:
+    """
+    Phần 3.3 (Decomposed Negation):
+      - Đầu vào `fact_margins[i] = logit(Đúng/Y) - logit(Sai/N)` của từng phương án `i`.
+      - Chọn phương án có `m_i` NHỎ NHẤT (Sai rõ ràng nhất / KHÔNG THUỘC rõ ràng nhất).
+      - Cập nhật mảng xác suất chuẩn hóa theo `softmax(-m_i / T)`.
+    """
+    valid_keys = tuple(k for k in keys if k in fact_margins)
+    if not valid_keys:
+        uniform = round(1.0 / max(len(keys), 1), 4)
+        return keys[0], {k: {"prob": uniform, "margin": 0.0} for k in keys}
+    temp = max(float(temperature), 0.25)
+    neg_scaled = {k: -float(fact_margins[k]) / temp for k in valid_keys}
+    probs = _softmax_dict(neg_scaled, keys=valid_keys)
+    winner = min(valid_keys, key=lambda k: float(fact_margins[k]))
+    sorted_m = sorted(float(fact_margins[k]) for k in valid_keys)
+    second_min = sorted_m[1] if len(sorted_m) >= 2 else sorted_m[0]
+    min_m = sorted_m[0]
+    scores: Dict[str, Dict[str, float]] = {}
+    for k in valid_keys:
+        mi = float(fact_margins[k])
+        rel_margin = (second_min - mi) if k == winner else (min_m - mi)
+        scores[k] = {
+            "prob": round(float(probs[k]), 4),
+            "margin": round(float(rel_margin), 3),
+        }
+    return winner, scores
 
 
 def _sync_option_scores(
@@ -981,27 +1028,74 @@ class QwenLLMEngine:
         extra_option_context: str = "",
     ) -> str:
         """
-        Giữ CỐ ĐỊNH hoàn toàn phần đầu (`NGỮ CẢNH` + `CÂU HỎI`) giữa các phương án A/B/C/D
-        để vLLM Prefix Caching và KV Cache tái sử dụng 100%, chỉ đổi phần đuôi kiểm tra 1 phương án
-        (kèm ngữ cảnh bổ sung riêng cho phương án nếu có).
+        Phần 3.1 & 3.4:
+        Đặt `evidence_per_option[letter]` lên vị trí ưu tiên số 1 ngay đầu prompt (khi có)
+        kèm ngữ cảnh tham khảo chung và đánh giá trung lập để tránh thiên kiến loại cực đoan.
         """
         tail = (
-            f'Kiểm tra từng thành phần trong phương án {letter} và trả về JSON {{"reasoning": "...", "verdict": "Y" hoặc "N"}}:'
+            f'Đánh giá trung lập phương án {letter} dựa trên bằng chứng trên và trả về JSON {{"reasoning": "...", "verdict": "Y" hoặc "N"}}:'
             if cot_mode
-            else f"Phương án {letter} trên có ĐÚNG (tất cả thành phần đều thỏa mãn câu hỏi theo tài liệu) không? Chỉ trả lời Y hoặc N:"
+            else f"Phương án {letter} trên có ĐÚNG (phù hợp tài liệu và thỏa mãn câu hỏi) không? Chỉ trả lời Y hoặc N:"
         )
         opt_ctx_block = (
-            f"NGỮ CẢNH BỔ SUNG CHO PHƯƠNG ÁN {letter}:\n{extra_option_context.strip()}\n\n"
+            f"BẰNG CHỨNG ƯU TIÊN CHO PHƯƠNG ÁN {letter}:\n{extra_option_context.strip()}\n\n"
             if extra_option_context.strip()
             else ""
         )
         return (
-            f"NGỮ CẢNH TÀI LIỆU KỸ THUẬT:\n{joined_context}\n\n"
-            f"CÂU HỎI (CHỌN NHIỀU ĐÁP ÁN):\n{question.strip()}\n\n"
             f"{opt_ctx_block}"
+            f"NGỮ CẢNH THAM KHẢO CHUNG:\n{joined_context}\n\n"
+            f"CÂU HỎI (CHỌN NHIỀU ĐÁP ÁN):\n{question.strip()}\n\n"
             f"PHƯƠNG ÁN CẦN KIỂM TRA ({letter}):\n{option_text.strip()}\n\n"
             f"{tail}"
         )
+
+    @staticmethod
+    def _build_negation_fact_check_prompt(
+        joined_context: str,
+        question: str,
+        letter: str,
+        option_text: str,
+        extra_option_context: str = "",
+    ) -> str:
+        """
+        Phần 3.3 (Decomposed Negation):
+        Đặt `evidence_per_option[letter]` lên vị trí ưu tiên số 1 và yêu cầu kiểm định độc lập
+        bản thân phương án `{letter}` là ĐÚNG sự thật/CÓ THUỘC (`Y`) hay SAI/KHÔNG THUỘC (`N`).
+        """
+        opt_ctx_block = (
+            f"BẰNG CHỨNG ƯU TIÊN CHO PHƯƠNG ÁN {letter}:\n{extra_option_context.strip()}\n\n"
+            if extra_option_context.strip()
+            else ""
+        )
+        return (
+            f"{opt_ctx_block}"
+            f"NGỮ CẢNH THAM KHẢO CHUNG:\n{joined_context}\n\n"
+            f"CHỦ ĐỀ CÂU HỎI GỐC (câu hỏi phủ định/loại trừ — hãy bỏ qua từ phủ định khi kiểm định):\n{question.strip()}\n\n"
+            f"PHƯƠNG ÁN CẦN KIỂM ĐỊNH ĐỘC LẬP ({letter}):\n{option_text.strip()}\n\n"
+            f"Xét riêng nội dung kỹ thuật của phương án {letter} theo tài liệu: "
+            "phát biểu/thành phần này là ĐÚNG SỰ THẬT / CÓ THUỘC chủ đề (Y) hay SAI SỰ THẬT / KHÔNG THUỘC (N)? "
+            "Chỉ trả lời 1 chữ cái Y hoặc N:"
+        )
+
+    @staticmethod
+    def _format_per_option_evidence_map(
+        valid_letters: Tuple[str, ...],
+        option_contexts: Optional[Dict[str, List[Union[str, Dict[str, Any]]]]],
+        max_chars_per_chunk: int = 420,
+    ) -> Dict[str, str]:
+        extra_map: Dict[str, str] = {}
+        if not option_contexts:
+            return extra_map
+        for letter in valid_letters:
+            extra_list = option_contexts.get(letter) or []
+            if extra_list:
+                snippets: List[str] = []
+                for ci, ch in enumerate(extra_list[:2], 1):
+                    raw_t = ch["text"] if isinstance(ch, dict) else str(ch)
+                    snippets.append(f"[Bằng chứng {letter}.{ci}] {raw_t.strip()[:max_chars_per_chunk]}")
+                extra_map[letter] = "\n".join(snippets)
+        return extra_map
 
     @staticmethod
     def _format_chatml_prompt(system_prompt: str, user_prompt: str) -> str:
@@ -1127,6 +1221,19 @@ class QwenLLMEngine:
         opt_scores = _option_scores_from_logits(raw_logits, keys=valid_letters)
         return best_letter, probs, round(margin, 3), opt_scores
 
+    def _score_yn_prompt_llama(
+        self,
+        model: Any,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> Tuple[float, float]:
+        chatml = self._format_chatml_prompt(system_prompt, user_prompt)
+        yn_tids = self._yn_token_cache.get(id(model)) or self._cache_yn_tokens(model)
+        raw_logits = self._eval_last_token_logits_llama(model, chatml, yn_tids)
+        margin = float(raw_logits["Y"] - raw_logits["N"])
+        prob = _sigmoid(margin)
+        return round(margin, 3), round(prob, 4)
+
     def _score_binary_yes_no_llama(
         self,
         model: Any,
@@ -1145,12 +1252,71 @@ class QwenLLMEngine:
             cot_mode=False,
             extra_option_context=extra_option_context,
         )
-        chatml = self._format_chatml_prompt(SYSTEM_PROMPT_BINARY_CHECK, user_prompt)
-        yn_tids = self._yn_token_cache.get(id(model)) or self._cache_yn_tokens(model)
-        raw_logits = self._eval_last_token_logits_llama(model, chatml, yn_tids)
-        margin = float(raw_logits["Y"] - raw_logits["N"])
-        prob = _sigmoid(margin)
-        return round(margin, 3), round(prob, 4)
+        return self._score_yn_prompt_llama(model, SYSTEM_PROMPT_BINARY_CHECK, user_prompt)
+
+    def _score_binary_position_debiased(
+        self,
+        joined_context: str,
+        question: str,
+        letter: str,
+        option_text: str,
+        extra_option_context: str = "",
+    ) -> Tuple[float, float]:
+        """
+        Phần 3.4 (Position-Debiased Label-Swap cho vùng tranh chấp của `multi_choice`):
+        Chạy 2 lượt hoán đổi nhãn chọn/loại (A=Đúng/B=Sai và A=Sai/B=Đúng) để khử thiên kiến
+        nhãn Y/N hoặc vị trí A/B, trả về `(m_debiased, p_yes_debiased)`.
+        """
+        opt_ctx_block = (
+            f"BẰNG CHỨNG ƯU TIÊN CHO PHƯƠNG ÁN {letter}:\n{extra_option_context.strip()}\n\n"
+            if extra_option_context.strip()
+            else ""
+        )
+        base_body = (
+            f"{opt_ctx_block}"
+            f"NGỮ CẢNH THAM KHẢO CHUNG:\n{joined_context}\n\n"
+            f"CÂU HỎI (CHỌN NHIỀU ĐÁP ÁN):\n{question.strip()}\n\n"
+            f"PHƯƠNG ÁN CẦN ĐÁNH GIÁ ({letter}):\n{option_text.strip()}\n\n"
+        )
+        u_pass1 = (
+            base_body
+            + "LỰA CHỌN:\n"
+            "A. Đúng — phương án này phù hợp tài liệu và cần được CHỌN.\n"
+            "B. Sai — phương án này không phù hợp tài liệu và cần bị LOẠI.\n\n"
+            "Chỉ trả lời 1 chữ cái A hoặc B:"
+        )
+        u_pass2 = (
+            base_body
+            + "LỰA CHỌN:\n"
+            "A. Sai — phương án này không phù hợp tài liệu và cần bị LOẠI.\n"
+            "B. Đúng — phương án này phù hợp tài liệu và cần được CHỌN.\n\n"
+            "Chỉ trả lời 1 chữ cái A hoặc B:"
+        )
+
+        valid_ab = ("A", "B")
+        if self.backend == "vllm":
+            p1 = self._vllm_format_messages(SYSTEM_PROMPT_BINARY_LABEL_SWAP, u_pass1)
+            p2 = self._vllm_format_messages(SYSTEM_PROMPT_BINARY_LABEL_SWAP, u_pass2)
+            sp = self._vllm_make_sampling_params(max_tokens=1, choice_list=["A", "B"], logprobs=4)
+            outs = self.vllm_engine.generate([p1, p2], sp, use_tqdm=False)
+            _, probs1, _ = self._vllm_extract_letter_probs(outs[0], valid_ab)
+            _, probs2, _ = self._vllm_extract_letter_probs(outs[1], valid_ab)
+        else:
+            letter_tids = self._letter_token_cache.get(id(self.llm)) or self._cache_letter_tokens(self.llm)
+            sub_tids = {"A": letter_tids["A"], "B": letter_tids["B"]}
+            raw1 = self._eval_last_token_logits_llama(
+                self.llm, self._format_chatml_prompt(SYSTEM_PROMPT_BINARY_LABEL_SWAP, u_pass1), sub_tids
+            )
+            raw2 = self._eval_last_token_logits_llama(
+                self.llm, self._format_chatml_prompt(SYSTEM_PROMPT_BINARY_LABEL_SWAP, u_pass2), sub_tids
+            )
+            probs1 = _softmax_dict(raw1, keys=valid_ab)
+            probs2 = _softmax_dict(raw2, keys=valid_ab)
+
+        p_yes = 0.5 * (float(probs1["A"]) + float(probs2["B"]))
+        p_yes = max(min(p_yes, 0.9999), 0.0001)
+        m_deb = math.log(p_yes / (1.0 - p_yes))
+        return round(m_deb, 3), round(p_yes, 4)
 
     def _run_binary_cot(
         self,
@@ -1793,8 +1959,150 @@ class QwenLLMEngine:
         return final_outputs
 
     # ==========================================================================
-    # 5B. SUY LUẬN CHUYÊN DỤNG: MULTI-SELECT (BINARY Y/N) & TRUE/FALSE (2-WAY)
+    # 5B. SUY LUẬN CHUYÊN DỤNG: MULTI-SELECT, DECOMPOSED NEGATION & TRUE/FALSE
     # ==========================================================================
+
+    def _answer_negation_decomposed(
+        self,
+        question: str,
+        options: Dict[str, str],
+        contexts: List[Union[str, Dict[str, Any]]],
+        mode: str,
+        q_type: str,
+        option_contexts: Optional[Dict[str, List[Union[str, Dict[str, Any]]]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Phần 3.3 — Nhánh Phủ định phân rã (`KHÔNG ĐÚNG` / `SAI` / `NGOẠI TRỪ` / `KHÔNG THUỘC`):
+          - Đảo thành bài toán kiểm định Đúng/Sai độc lập từng phương án `A/B/C/D`
+            kèm `evidence_per_option[i]` ở đầu prompt (`m_i = logit(Đúng) - logit(Sai)`).
+          - Chốt phương án có `m_i` NHỎ NHẤT (Sai / Không thuộc rõ ràng nhất) và cập nhật
+            mảng xác suất chuẩn hóa theo `softmax(-m_i / T)`.
+          - Nếu 2 phương án tranh chấp sát nhau (`m_2nd - m_min < 1.5`) hoặc `mode == accurate`,
+            chạy thêm 1 lượt CoT đối chiếu tổng thể để bảo đảm độ chính xác tuyệt đối, đồng thời
+            đồng bộ 100% `option_scores`.
+        """
+        valid_letters = tuple(k for k in LETTERS if options.get(k))
+        joined_context = self._format_joined_context(contexts, reserve_tokens=560)
+        extra_ctx_by_letter = self._format_per_option_evidence_map(valid_letters, option_contexts)
+        norm_mode = (mode or "adaptive").strip().lower()
+
+        fact_margins: Dict[str, float] = {}
+        if self.backend == "vllm":
+            prompts = [
+                self._vllm_format_messages(
+                    SYSTEM_PROMPT_NEGATION_FACT_CHECK,
+                    self._build_negation_fact_check_prompt(
+                        joined_context,
+                        question,
+                        letter,
+                        options[letter],
+                        extra_option_context=extra_ctx_by_letter.get(letter, ""),
+                    ),
+                )
+                for letter in valid_letters
+            ]
+            sp = self._vllm_make_sampling_params(max_tokens=1, choice_list=["Y", "N"], logprobs=6)
+            outputs = self.vllm_engine.generate(prompts, sp, use_tqdm=False)
+            for letter, ro in zip(valid_letters, outputs):
+                m_val, _ = self._vllm_extract_yes_no_margin(ro)
+                fact_margins[letter] = m_val
+        else:
+            for letter in valid_letters:
+                u_prompt = self._build_negation_fact_check_prompt(
+                    joined_context,
+                    question,
+                    letter,
+                    options[letter],
+                    extra_option_context=extra_ctx_by_letter.get(letter, ""),
+                )
+                m_val, _ = self._score_yn_prompt_llama(
+                    self.llm, SYSTEM_PROMPT_NEGATION_FACT_CHECK, u_prompt
+                )
+                fact_margins[letter] = m_val
+
+        decomp_ans, neg_scores = compute_negation_softmax_scores(
+            fact_margins, temperature=2.0, keys=valid_letters
+        )
+        sorted_m = sorted(fact_margins.values())
+        min_m = sorted_m[0] if sorted_m else 0.0
+        second_m = sorted_m[1] if len(sorted_m) >= 2 else min_m
+        gap = round(float(second_m - min_m), 3)
+
+        final_ans = decomp_ans
+        verifier_triggered = False
+        ver_source = "Decomposed Negation • Verified"
+        margin_summary = ", ".join(f"{k}:{fact_margins[k]:+.1f}" for k in valid_letters)
+        final_reason = _trim_to_max_words(
+            f"Kiểm định độc lập từng phương án cho câu phủ định ({margin_summary}): "
+            f"phương án {decomp_ans} có độ tin cậy Đúng thấp nhất (m={fact_margins[decomp_ans]:+.2f}) nên là phương án sai/ngoại trừ.",
+            max_words=60,
+        )
+
+        # Nếu phân tách chưa đủ lớn (`gap < 1.5`) hoặc toàn bộ các phương án đều có m_i > +1.5
+        # (hoặc mode == accurate) -> chạy thêm 1 lượt CoT đối chiếu chống lỗi hiểu nhầm cực phủ định!
+        need_cot_tiebreak = (
+            norm_mode == "accurate"
+            or gap < 1.5
+            or min_m > 1.5
+        )
+        cot_ans: Optional[str] = None
+        if need_cot_tiebreak and norm_mode != "fast":
+            verifier_triggered = True
+            if self.backend == "vllm":
+                p_cot = self._vllm_format_messages(
+                    SYSTEM_PROMPT_ACCURATE,
+                    self._build_user_prompt(question, options, contexts, fast_mode=False),
+                )
+                sp_cot = self._vllm_make_sampling_params(
+                    max_tokens=self.max_tokens, json_schema=MCQ_JSON_SCHEMA
+                )
+                ro_cot = self.vllm_engine.generate([p_cot], sp_cot, use_tqdm=False)[0]
+                cot_pred = self._parse_and_validate_response(ro_cot.outputs[0].text or "")
+            else:
+                cot_pred = self._run_primary_cot_llama(
+                    question=question, options=options, contexts=contexts
+                )
+            cot_ans = cot_pred["answer"]
+            if cot_ans == decomp_ans:
+                final_reason = _trim_to_max_words(
+                    f"[Đồng thuận Kiểm định Phủ định + CoT: {decomp_ans} (m={fact_margins[decomp_ans]:+.1f})] {cot_pred['reasoning']}",
+                    max_words=60,
+                )
+            elif min_m < -1.5 and gap >= 2.5:
+                final_ans = decomp_ans
+                final_reason = _trim_to_max_words(
+                    f"Kiểm định Phủ định độc lập phát hiện {decomp_ans} sai rõ rệt (m={fact_margins[decomp_ans]:+.1f}, cách biệt {gap:.1f} so với các ý còn lại).",
+                    max_words=60,
+                )
+            else:
+                final_ans = cot_ans
+                ver_source = "Decomposed Negation + CoT • Verified"
+                final_reason = _trim_to_max_words(cot_pred["reasoning"], max_words=60)
+
+        synced_scores = _sync_option_scores(
+            neg_scores,
+            final_answer=final_ans,
+            keys=valid_letters,
+            mode="single_choice",
+            min_winner_prob=0.76,
+        )
+        return {
+            "reasoning": final_reason,
+            "answer": final_ans,
+            "predicted_answer": final_ans,
+            "question_mode": "single_choice",
+            "selected_options": [final_ans],
+            "option_scores": synced_scores,
+            "low_confidence_warning": False,
+            "question_type": q_type,
+            "confidence_margin": synced_scores.get(final_ans, {}).get("margin", gap),
+            "verifier_triggered": verifier_triggered,
+            "numeric_aligned": False,
+            "verification_source": ver_source,
+            "primary_answer": decomp_ans,
+            "verifier_answer": cot_ans,
+            "fact_margins": fact_margins,
+        }
 
     def _answer_multi_choice(
         self,
@@ -1805,29 +2113,17 @@ class QwenLLMEngine:
         option_contexts: Optional[Dict[str, List[Union[str, Dict[str, Any]]]]] = None,
     ) -> Dict[str, Any]:
         """
-        Chấm điểm nhị phân độc lập từng phương án (Per-Option Binary Scoring):
-          - Giữ CỐ ĐỊNH hoàn toàn phần đầu (System Prompt + Ngữ cảnh RAG chung + Câu hỏi) để tận dụng
-            100% Prefix Caching trên vLLM và KV Cache trên llama.cpp.
-          - Nếu có `option_contexts` (Top-2 ngữ cảnh riêng cho từng phương án), nối vào phần đuôi riêng của phương án đó.
-          - Trích động `exact_k = extract_exact_k(question)`: nếu đề ghi rõ số lượng (`Chọn 2 đáp án`, `Chọn 3 ý đúng`),
-            luôn chốt đúng Top-K phương án có `m_i` cao nhất.
+        Phần 3.4 — Chấm điểm nhị phân độc lập từng phương án (Chống thiên kiến loại cực đoan):
+          - Đặt `evidence_per_option[i]` lên đầu prompt + prompt đánh giá trung lập (tránh ý diễn đạt lại bị sụp m = -20).
+          - Trích động `exact_k = extract_exact_k(question)`: nếu có `exact_k`, luôn chốt đúng Top-K cao điểm nhất.
+          - Nếu không có `exact_k`: chạy kiểm chứng hoán đổi nhãn (Position-Debiased Label-Swap) cho vùng tranh chấp
+            (`|m_i| < 3.5` hoặc khi câu số nhiều mới chọn `< 2` ý), không bao giờ trả kết quả rỗng.
           - Đồng bộ 100% mảng `option_scores` với `selected_options` trước khi trả về.
         """
         valid_letters = tuple(k for k in LETTERS if options.get(k))
         joined_context = self._format_joined_context(contexts, reserve_tokens=620)
         exact_k = extract_exact_k(question)
-
-        # Định dạng gọn tối đa 2 đoạn bổ sung riêng cho mỗi phương án (nếu có)
-        extra_ctx_by_letter: Dict[str, str] = {}
-        if option_contexts:
-            for letter in valid_letters:
-                extra_list = option_contexts.get(letter) or []
-                if extra_list:
-                    snippets = []
-                    for ci, ch in enumerate(extra_list[:2], 1):
-                        raw_t = ch["text"] if isinstance(ch, dict) else str(ch)
-                        snippets.append(f"[Bổ sung {letter}.{ci}] {raw_t.strip()[:360]}")
-                    extra_ctx_by_letter[letter] = "\n".join(snippets)
+        extra_ctx_by_letter = self._format_per_option_evidence_map(valid_letters, option_contexts)
 
         primary_margins: Dict[str, float] = {}
         if self.backend == "vllm":
@@ -1864,27 +2160,45 @@ class QwenLLMEngine:
                 )
                 primary_margins[letter] = m_val
 
-        pos_th = self.multi_choice_pos_threshold
-        neg_th = self.multi_choice_neg_threshold
+        initial_pos = [k for k in valid_letters if primary_margins[k] >= 0.0]
+        contested_letters: set[str] = {k for k in valid_letters if abs(primary_margins[k]) < 3.5}
+        if exact_k is None and len(initial_pos) < 2:
+            ranked_unselected = sorted(
+                [k for k in valid_letters if k not in initial_pos],
+                key=lambda k: primary_margins[k],
+                reverse=True,
+            )
+            for k in ranked_unselected[:2]:
+                contested_letters.add(k)
+
         selected_options: List[str] = []
         option_scores: Dict[str, Dict[str, float]] = {}
         final_margins: Dict[str, float] = {}
         cot_notes: List[str] = []
         verifier_triggered = False
+        position_debiased_used = False
 
         for letter in valid_letters:
             m_4b = primary_margins[letter]
             final_m = m_4b
-            chosen: bool
             ext_ctx = extra_ctx_by_letter.get(letter, "")
 
-            if m_4b >= pos_th:
-                chosen = True
-            elif m_4b <= neg_th:
-                chosen = False
-            else:
+            if exact_k is None and letter in contested_letters:
                 verifier_triggered = True
-                if self.backend != "vllm" and self.verifier_llm is not None:
+                position_debiased_used = True
+                m_deb, _ = self._score_binary_position_debiased(
+                    joined_context=joined_context,
+                    question=question,
+                    letter=letter,
+                    option_text=options[letter],
+                    extra_option_context=ext_ctx,
+                )
+                if m_4b < -3.5 and m_deb > 0.6:
+                    final_m = round(0.25 * m_4b + 0.75 * m_deb, 3)
+                else:
+                    final_m = round(0.5 * m_4b + 0.5 * m_deb, 3)
+
+                if self.backend != "vllm" and self.verifier_llm is not None and abs(final_m) < 1.5:
                     m_15b, _ = self._score_binary_yes_no_llama(
                         self.verifier_llm,
                         joined_context,
@@ -1893,25 +2207,9 @@ class QwenLLMEngine:
                         options[letter],
                         extra_option_context=ext_ctx,
                     )
-                    final_m = round(
-                        self.multi_choice_primary_weight * m_4b
-                        + self.multi_choice_verifier_weight * m_15b,
-                        3,
-                    )
-                    if abs(final_m) < 1.0:
-                        cot = self._run_binary_cot(
-                            joined_context, question, letter, options[letter], extra_option_context=ext_ctx
-                        )
-                        chosen = cot["verdict"] == "Y"
-                        if chosen and final_m < 0.0:
-                            final_m = round(abs(final_m) + 0.35, 3)
-                        elif not chosen and final_m > 0.0:
-                            final_m = round(-abs(final_m) - 0.35, 3)
-                        if cot.get("reasoning"):
-                            cot_notes.append(f"{letter} ({cot['verdict']}): {cot['reasoning']}")
-                    else:
-                        chosen = final_m >= 0.0
-                else:
+                    final_m = round(0.75 * final_m + 0.25 * m_15b, 3)
+
+                if abs(final_m) < 0.85:
                     cot = self._run_binary_cot(
                         joined_context, question, letter, options[letter], extra_option_context=ext_ctx
                     )
@@ -1922,6 +2220,10 @@ class QwenLLMEngine:
                         final_m = round(-abs(final_m) - 0.35, 3)
                     if cot.get("reasoning"):
                         cot_notes.append(f"{letter} ({cot['verdict']}): {cot['reasoning']}")
+                else:
+                    chosen = final_m >= 0.0
+            else:
+                chosen = final_m >= 0.0
 
             final_margins[letter] = final_m
             option_scores[letter] = {
@@ -1934,7 +2236,6 @@ class QwenLLMEngine:
         low_conf_warning = False
         exact_k_applied = False
         if exact_k is not None and 1 <= exact_k <= len(valid_letters):
-            # Ràng buộc số lượng tường minh từ đề (VD `Chọn 2 đáp án`): luôn chốt đúng Top-K margin cao nhất!
             ranked_letters = sorted(valid_letters, key=lambda k: final_margins[k], reverse=True)
             top_k_set = set(ranked_letters[:exact_k])
             selected_options = [k for k in valid_letters if k in top_k_set]
@@ -1944,7 +2245,6 @@ class QwenLLMEngine:
             selected_options = [best_fallback]
             low_conf_warning = True
 
-        # Đồng bộ 100% mảng xác suất UI với danh sách `selected_options` chốt cuối
         option_scores = _sync_option_scores(
             option_scores,
             final_answer=selected_options[0] if selected_options else "",
@@ -1962,6 +2262,7 @@ class QwenLLMEngine:
         base_reason = (
             f"Chấm độc lập từng phương án (Binary Y/N"
             + (f", ràng buộc exact_k={exact_k}" if exact_k_applied else "")
+            + (", Position-Debiased" if position_debiased_used else "")
             + f"): chọn {sel_summary}; loại {rej_summary}."
         )
         if cot_notes:
@@ -1969,6 +2270,11 @@ class QwenLLMEngine:
         if low_conf_warning:
             base_reason = "[Cảnh báo độ tin cậy thấp — chọn phương án cao nhất] " + base_reason
 
+        ver_src = (
+            f"Binary Y/N • exact_k={exact_k}"
+            if exact_k_applied
+            else ("Binary Y/N • Position-Debiased" if position_debiased_used else "Binary Y/N")
+        )
         return {
             "reasoning": _trim_to_max_words(base_reason, max_words=60),
             "answer": predicted_answer,
@@ -1982,7 +2288,7 @@ class QwenLLMEngine:
             "confidence_margin": min_abs_margin,
             "verifier_triggered": verifier_triggered,
             "numeric_aligned": False,
-            "verification_source": (f"Binary Y/N • exact_k={exact_k}" if exact_k_applied else "Binary Y/N"),
+            "verification_source": ver_src,
         }
 
     def _answer_true_false(
@@ -2183,11 +2489,41 @@ class QwenLLMEngine:
         if resolved_q_mode == "true_false":
             return self._answer_true_false(question, norm_opts, contexts, mode=mode, q_type=q_type)
 
-        if self.backend == "vllm":
-            return self._answer_mcq_batch_vllm([(question, norm_opts, contexts)], mode=mode)[0]
-
         norm_mode = mode.strip().lower()
         need_python_calc = requires_deterministic_python_calc(question, norm_opts, q_type=q_type)
+
+        # Phần 3.3: Nhánh Phủ định phân rã (`NEGATIVE_ELIMINATION`) — chạy đồng nhất trên cả vLLM lẫn llama.cpp!
+        if q_type == "NEGATIVE_ELIMINATION" and not need_python_calc:
+            return self._answer_negation_decomposed(
+                question=question,
+                options=norm_opts,
+                contexts=contexts,
+                mode=mode,
+                q_type=q_type,
+                option_contexts=option_contexts,
+            )
+
+        # Nếu có `option_contexts` cho câu So sánh / phương án dài, bổ sung tối đa 2 đoạn bằng chứng độc lập điểm cao nhất
+        if option_contexts and not need_python_calc:
+            seen_cids = {
+                str(c.get("chunk_id", ""))
+                for c in contexts
+                if isinstance(c, dict) and c.get("chunk_id") is not None
+            }
+            extra_pool: List[Dict[str, Any]] = []
+            for lst in option_contexts.values():
+                for ch in lst[:1]:
+                    if isinstance(ch, dict):
+                        cid = str(ch.get("chunk_id", ""))
+                        if cid and cid not in seen_cids:
+                            seen_cids.add(cid)
+                            extra_pool.append(ch)
+            if extra_pool:
+                extra_pool.sort(key=lambda x: float(x.get("rerank_score", 0.0)), reverse=True)
+                contexts = list(contexts) + extra_pool[:2]
+
+        if self.backend == "vllm":
+            return self._answer_mcq_batch_vllm([(question, norm_opts, contexts)], mode=mode)[0]
 
         # Phần 2.1 & 2.2: KHÓA CỨNG NHÁNH TÍNH TOÁN TẤT ĐỊNH (`CALCULATION_FORMULA`) —
         # Bất kể chế độ `fast`, `adaptive` hay `accurate`, VÔ HIỆU HÓA nhánh 1-token và margin short-circuit,
@@ -2467,37 +2803,63 @@ class QwenLLMEngine:
         items: List[Tuple[str, Union[Dict[str, str], List[str]], List[Union[str, Dict[str, Any]]]]],
         mode: str = "adaptive",
         question_modes: Optional[List[str]] = None,
+        option_contexts_list: Optional[List[Optional[Dict[str, List[Union[str, Dict[str, Any]]]]]]] = None,
     ) -> List[Dict[str, Any]]:
         """Chấm hàng loạt: chạy song song trên vLLM (A30/L40S) hoặc tuần tự siêu nhanh trên llama.cpp."""
         normalized_items = [
             (q, normalize_mcq_options(opts), ctxs) for q, opts, ctxs in items
         ]
         resolved_modes: List[str] = []
+        resolved_types: List[str] = []
         for idx, (q, opts, _) in enumerate(normalized_items):
             req_m = question_modes[idx] if (question_modes and idx < len(question_modes)) else "auto"
             rm = detect_question_mode(q, opts) if (not req_m or req_m == "auto") else req_m.strip().lower()
             if len(opts) == 2:
                 rm = "true_false"
             resolved_modes.append(rm)
+            resolved_types.append(
+                classify_question_type(q, opts)[0] if self.enable_question_router else "FACTUAL_SPEC"
+            )
 
         if self.backend == "vllm":
-            # Chạy song song toàn bộ câu single_choice trong 1 batch vLLM, các câu multi/TF chạy nhánh chuyên dụng
             out_map: Dict[int, Dict[str, Any]] = {}
-            single_indices = [i for i, m in enumerate(resolved_modes) if m == "single_choice"]
+            single_indices = [
+                i
+                for i, (m, qt) in enumerate(zip(resolved_modes, resolved_types))
+                if m == "single_choice" and qt != "NEGATIVE_ELIMINATION"
+            ]
             if single_indices:
                 single_batch = [normalized_items[i] for i in single_indices]
                 single_preds = self._answer_mcq_batch_vllm(single_batch, mode=mode)
                 for i, pred in zip(single_indices, single_preds):
                     out_map[i] = pred
-            for i, m in enumerate(resolved_modes):
-                if m != "single_choice":
+            for i, (m, qt) in enumerate(zip(resolved_modes, resolved_types)):
+                if i not in out_map:
                     q, opts, ctxs = normalized_items[i]
-                    out_map[i] = self.answer_mcq(q, opts, ctxs, mode=mode, question_mode=m)
+                    opt_ctxs_i = (
+                        option_contexts_list[i]
+                        if (option_contexts_list and i < len(option_contexts_list))
+                        else None
+                    )
+                    out_map[i] = self.answer_mcq(
+                        q, opts, ctxs, mode=mode, question_mode=m, option_contexts=opt_ctxs_i
+                    )
             return [out_map[i] for i in range(len(normalized_items))]
 
         return [
-            self.answer_mcq(q, opts, ctxs, mode=mode, question_mode=rm)
-            for (q, opts, ctxs), rm in zip(normalized_items, resolved_modes)
+            self.answer_mcq(
+                q,
+                opts,
+                ctxs,
+                mode=mode,
+                question_mode=rm,
+                option_contexts=(
+                    option_contexts_list[i]
+                    if (option_contexts_list and i < len(option_contexts_list))
+                    else None
+                ),
+            )
+            for i, ((q, opts, ctxs), rm) in enumerate(zip(normalized_items, resolved_modes))
         ]
 
     def answer_freeform(

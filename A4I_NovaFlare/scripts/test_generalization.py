@@ -24,7 +24,7 @@ import numpy as np
 os.environ["OFFLINE_MODE"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.llm_engine import _sync_option_scores
+from src.llm_engine import _sync_option_scores, compute_negation_softmax_scores
 from src.math_normalizer import clean_raw_markup, normalize_math_text, normalize_visual_ambiguity
 from src.multimodal_input import (
     _is_mfr_hallucination,
@@ -41,6 +41,7 @@ from src.rag_innovations import (
     extract_exact_k,
     safe_exec_math_script,
 )
+from src.retriever import should_use_per_option_evidence
 
 
 def test_tier1_math_normalizer_7_groups() -> None:
@@ -285,7 +286,33 @@ print("110101" + fcs)
     mc_synced = _sync_option_scores(mc_raw, final_answer="A", mode="multi_choice", selected_options=["A", "B"])
     assert mc_synced["A"]["prob"] >= 0.55 and mc_synced["B"]["prob"] >= 0.55
     assert mc_synced["C"]["prob"] < 0.50 and mc_synced["D"]["prob"] < 0.50
-    print("  [PASS] Tier 4: Multi-line Math Sandbox, SI Numeric Alignment, exact_k, Guardrails & Prob Sync")
+
+    # Part 3.1: Per-Option Evidence Packing triggers (multi_choice, negation, comparison, long options > 55 chars)
+    short_opts = {"A": "10 Ω", "B": "20 Ω", "C": "50 Ω", "D": "120 Ω"}
+    long_opts = {
+        "A": "Sử dụng cặp dây xoắn vi sai đối xứng với điện trở kết thúc 120 Ω ở mỗi đầu cáp chính.",
+        "B": "Sử dụng đường truyền đơn cực không đối xứng nên giới hạn chiều dài dưới 15 mét ở mọi tốc độ.",
+        "C": "Sử dụng vòng thẻ bài vật lý chỉ cho phép truyền một chiều không hỗ trợ giao tiếp song công.",
+        "D": "Sử dụng cáp đồng trục dải rộng có yêu cầu bộ tách tần số tại mỗi trạm cuối trong nhà máy.",
+    }
+    assert should_use_per_option_evidence("Chọn nhiều đáp án đúng:", short_opts, question_mode="multi_choice") is True
+    assert should_use_per_option_evidence("Phát biểu nào KHÔNG ĐÚNG về RS-485?", short_opts) is True
+    assert should_use_per_option_evidence("So sánh INTERBUS và CAN:", short_opts) is True
+    assert should_use_per_option_evidence("Khẳng định nào đúng về RS-485?", long_opts) is True
+    assert should_use_per_option_evidence("Tính điện trở tương đương R_eq = 100 / 2?", short_opts) is False
+
+    # Part 3.3: Decomposed Negation `argmin(m_i)` & `softmax(-m_i / T)` verification
+    neg_winner, neg_scores = compute_negation_softmax_scores(
+        {"A": +4.8, "B": +3.9, "C": -5.4, "D": +4.2}, temperature=2.0
+    )
+    assert neg_winner == "C", f"Expected C (min fact margin), got {neg_winner}"
+    assert neg_scores["C"]["prob"] > 0.90 and neg_scores["C"]["margin"] > 0, neg_scores
+    assert abs(sum(v["prob"] for v in neg_scores.values()) - 1.0) < 0.01, neg_scores
+    # Verify winner beats every other option monotonically
+    for k in ("A", "B", "D"):
+        assert neg_scores["C"]["prob"] > neg_scores[k]["prob"], neg_scores
+
+    print("  [PASS] Tier 4: Multi-line Math Sandbox, SI Alignment, Per-Option Evidence, Decomposed Negation, exact_k & Prob Sync")
 
 
 def main() -> None:

@@ -379,8 +379,71 @@ def test_case_13_implicit_true_false_and_guardrails() -> None:
     print("  [PASS] (13) Implicit True/False Auto-Detection (3 dương tính + 4 hàng rào âm tính)")
 
 
+def test_case_14_glued_options_and_false_positive_guards() -> None:
+    # 14a. Dính sát không khoảng trắng: ?A. / .B. / .C. / UTP.D.
+    g1 = (
+        "Chuẩn mạng nào sau đây sử dụng cáp xoắn đôi có chống nhiễu?A. RS-232 truyền 15m."
+        "B. Mạng token ring 4 byte.C. Ethernet văn phòng dùng cáp UTP."
+        "D. PROFIBUS-DP dùng cáp STP."
+    )
+    it1 = parse_questions_from_text(g1)
+    assert len(it1) == 1, it1
+    assert list(it1[0]["options"].keys()) == ["A", "B", "C", "D"], it1[0]
+    assert "RS-232" in it1[0]["options"]["A"]
+    assert "4 byte" in it1[0]["options"]["B"]
+    assert "UTP" in it1[0]["options"]["C"]
+    assert "PROFIBUS-DP" in it1[0]["options"]["D"]
+
+    # 14b. Dính sau `)`, `:`, `$`, `**A.**`, `(A)`, `[A]`, `a)`
+    g2 = "Tính tốc độ tối đa (kbit/s):A. $10$.B. $20$.C. $30$.D. $40$"
+    it2 = parse_questions_from_text(g2)
+    assert len(it2) == 1 and it2[0]["options"] == {"A": "10.", "B": "20.", "C": "30.", "D": "40"}, it2
+
+    g3 = "Giá trị $x$ bằng bao nhiêu?$A. 10 byte.B. 20 byte.C. 30 byte.D. 40 byte"
+    it3 = parse_questions_from_text(g3)
+    assert len(it3) == 1 and list(it3[0]["options"].keys()) == ["A", "B", "C", "D"], it3
+    assert "10 byte" in it3[0]["options"]["A"] and "40 byte" in it3[0]["options"]["D"], it3
+
+    g4 = "Chọn chuẩn đúng?**A.** Một**B.** Hai**C.** Ba**D.** Bốn"
+    it4 = parse_questions_from_text(g4)
+    assert len(it4) == 1 and it4[0]["options"] == {"A": "Một", "B": "Hai", "C": "Ba", "D": "Bốn"}, it4
+
+    g5 = "Chọn giao thức phù hợp?(A) CAN(B) HART(C) Modbus(D) INTERBUS"
+    it5 = parse_questions_from_text(g5)
+    assert len(it5) == 1 and it5[0]["options"] == {"A": "CAN", "B": "HART", "C": "Modbus", "D": "INTERBUS"}, it5
+
+    g6 = "Phát biểu nào đúng)a) Mục một.b) Mục hai.c) Mục ba.d) Mục bốn"
+    it6 = parse_questions_from_text(g6)
+    assert len(it6) == 1 and list(it6[0]["options"].keys()) == ["A", "B", "C", "D"], it6
+
+    # 14c. False-Positive Guards: U.S.A., e.g., i.e., v.v., 802.1Q, DP-V1, trạm A., cổng B:, hình C., bảng D., lớp A.
+    g_fp = (
+        "Tổ chức tiêu chuẩn U.S.A. (e.g. IEEE 802.1Q, i.e. PROFIBUS DP-V1, v.v.) "
+        "quy định tín hiệu tại trạm A. đi qua cổng B: như hình C. và bảng D. của lớp A. là gì?"
+        "A. Chuẩn công nghiệp.B. Chuẩn văn phòng.C. Chuẩn dân dụng.D. Chuẩn viễn thông."
+    )
+    it_fp = parse_questions_from_text(g_fp)
+    assert len(it_fp) == 1, it_fp
+    q_fp = it_fp[0]["question"]
+    for keep in ("U.S.A.", "e.g.", "802.1Q", "i.e.", "DP-V1", "v.v.", "trạm A.", "cổng B:", "hình C.", "bảng D.", "lớp A."):
+        assert keep in q_fp, f"Question bị cắt nhầm token '{keep}': {q_fp}"
+    assert list(it_fp[0]["options"].keys()) == ["A", "B", "C", "D"], it_fp[0]
+
+    # 14d. Nhiều câu nối tiếp đánh số đầu dòng `1. ... \n A. ... \n 2. ... \n A. ...`
+    multi_num = (
+        "1. Điện trở kết thúc chuẩn RS-485 là bao nhiêu?\n"
+        "A. 50 Ω\nB. 75 Ω\nC. 120 Ω\nD. 240 Ω\n"
+        "2. Giao thức nào dùng khung tổng Summation Frame?\n"
+        "A. CAN\nB. INTERBUS\nC. Modbus\nD. HART\n"
+    )
+    it_mn = parse_questions_from_text(multi_num)
+    assert len(it_mn) == 2, it_mn
+    assert it_mn[0]["options"]["C"] == "120 Ω" and it_mn[1]["options"]["B"] == "INTERBUS", it_mn
+    print("  [PASS] (14) Glued options (?A. .B. UTP.D. $A. **A.** (A) a)) + False-Positive Guards + Multi-Q numbered")
+
+
 def run_all() -> None:
-    print("=== KIỂM CHỨNG UNIVERSAL OPTION DETECTOR & SORTER (12 + IMPLICIT T/F TRƯỜNG HỢP) ===")
+    print("=== KIỂM CHỨNG UNIVERSAL OPTION DETECTOR & SORTER (14 TRƯỜNG HỢP) ===")
     test_case_01_markdown_and_variant_labels()
     test_case_02_double_labels_from_radio()
     test_case_03_bare_badges_no_dot()
@@ -394,7 +457,8 @@ def run_all() -> None:
     test_case_11_inline_single_row()
     test_case_12_consecutive_multi_question_no_bleed()
     test_case_13_implicit_true_false_and_guardrails()
-    print("=== ALL 13/13 UNIVERSAL OPTION PARSER + IMPLICIT T/F CASES PASSED 100%! ===")
+    test_case_14_glued_options_and_false_positive_guards()
+    print("=== ALL 14/14 UNIVERSAL OPTION PARSER + GLUED + IMPLICIT T/F CASES PASSED 100%! ===")
 
 
 if __name__ == "__main__":

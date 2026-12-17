@@ -31,7 +31,8 @@ import torch
 from src import load_config, resolve_path, setup_logger
 from src.ingest import run_ingestion
 from src.llm_engine import QwenLLMEngine
-from src.retriever import HybridRetriever
+from src.rag_innovations import classify_question_type, detect_question_mode
+from src.retriever import HybridRetriever, should_use_per_option_evidence
 from src.runtime import normalize_mcq_options
 
 logger = setup_logger("Evaluate")
@@ -249,15 +250,37 @@ def run_evaluation(
             chunk_q = questions[start_i : start_i + effective_bs]
             chunk_ret_times: List[float] = []
             chunk_contexts: List[List[Dict[str, Any]]] = []
+            chunk_opt_contexts: List[Optional[Dict[str, List[Dict[str, Any]]]]] = []
             chunk_norm_opts: List[Dict[str, str]] = []
 
             for item in chunk_q:
                 norm_opts = normalize_mcq_options(item["options"])
                 chunk_norm_opts.append(norm_opts)
                 t_ret0 = time.perf_counter()
-                ctxs = retriever.retrieve(query=item["question"], options=norm_opts)
+                q_mode_i = detect_question_mode(item["question"], norm_opts)
+                q_type_i = classify_question_type(item["question"], norm_opts)[0]
+                ctxs = retriever.retrieve(
+                    query=item["question"],
+                    options=norm_opts,
+                    question_mode=q_mode_i,
+                    mode=mode,
+                    q_type=q_type_i,
+                )
+                per_opt_i = (
+                    retriever.retrieve_per_option_evidence(
+                        query=item["question"],
+                        options=norm_opts,
+                        base_contexts=ctxs,
+                        extra_top_k=2,
+                    )
+                    if should_use_per_option_evidence(
+                        item["question"], norm_opts, question_mode=q_mode_i, q_type=q_type_i
+                    )
+                    else None
+                )
                 chunk_ret_times.append(time.perf_counter() - t_ret0)
                 chunk_contexts.append(ctxs)
+                chunk_opt_contexts.append(per_opt_i)
 
             t_llm0 = time.perf_counter()
             if effective_bs > 1 and llm_engine.backend == "vllm":
@@ -265,13 +288,17 @@ def run_evaluation(
                     (it["question"], opts, ctxs)
                     for it, opts, ctxs in zip(chunk_q, chunk_norm_opts, chunk_contexts)
                 ]
-                chunk_preds = llm_engine.answer_mcq_batch(payload, mode=mode)
+                chunk_preds = llm_engine.answer_mcq_batch(
+                    payload, mode=mode, option_contexts_list=chunk_opt_contexts
+                )
                 chunk_llm_total = time.perf_counter() - t_llm0
                 chunk_llm_times = [chunk_llm_total / len(chunk_q)] * len(chunk_q)
             else:
                 chunk_preds = []
                 chunk_llm_times = []
-                for it, opts, ctxs in zip(chunk_q, chunk_norm_opts, chunk_contexts):
+                for it, opts, ctxs, per_opt_i in zip(
+                    chunk_q, chunk_norm_opts, chunk_contexts, chunk_opt_contexts
+                ):
                     t_one = time.perf_counter()
                     chunk_preds.append(
                         llm_engine.answer_mcq(
@@ -279,6 +306,7 @@ def run_evaluation(
                             options=opts,
                             contexts=ctxs,
                             mode=mode,
+                            option_contexts=per_opt_i,
                         )
                     )
                     chunk_llm_times.append(time.perf_counter() - t_one)

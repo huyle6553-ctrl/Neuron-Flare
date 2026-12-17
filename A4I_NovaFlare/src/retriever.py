@@ -40,13 +40,52 @@ from src.ingest import load_embedding_model
 from src.math_normalizer import normalize_mcq_payload
 from src.rag_innovations import (
     KeywordChunkTracer,
+    classify_question_type,
     decompose_query,
     detect_question_mode,
     expand_chunks_with_neighbors,
+    requires_deterministic_python_calc,
 )
 from src.runtime import detect_hardware_profile, resolve_device, resolve_torch_dtype
 
 logger = setup_logger("Retriever")
+
+
+def should_use_per_option_evidence(
+    query: str,
+    options: Optional[Dict[str, str]],
+    question_mode: str = "auto",
+    q_type: Optional[str] = None,
+) -> bool:
+    """
+    Phần 3.1 (Per-Option Evidence Packing):
+    Kích hoạt truy xuất Top-2 ngữ cảnh riêng cho từng cặp `(question + opt_i)` khi:
+      - Câu Nhiều đáp án (`multi_choice`), HOẶC
+      - Câu Phủ định (`NEGATIVE_ELIMINATION`), HOẶC
+      - Câu So sánh / Bảng (`COMPARISON_PROTOCOL`), HOẶC
+      - Phương án dài (`avg_len > 55` ký tự) và không phải câu thuần tính toán.
+    """
+    if not options or len(options) < 3:
+        return False
+    resolved_mode = (
+        detect_question_mode(query, options)
+        if (not question_mode or question_mode == "auto")
+        else question_mode.strip().lower()
+    )
+    if resolved_mode == "true_false":
+        return False
+    if resolved_mode == "multi_choice":
+        return True
+    resolved_type = q_type or classify_question_type(query, options)[0]
+    if resolved_type in ("NEGATIVE_ELIMINATION", "COMPARISON_PROTOCOL"):
+        return True
+    if resolved_type == "CALCULATION_FORMULA":
+        return False
+    vals = [str(v or "").strip() for v in options.values() if str(v or "").strip()]
+    if not vals:
+        return False
+    avg_len = sum(len(v) for v in vals) / len(vals)
+    return avg_len > 55.0
 
 
 class HybridRetriever:
@@ -438,12 +477,13 @@ class HybridRetriever:
         top_k_retrieval: Optional[int] = None,
         top_k_rerank: Optional[int] = None,
         question_mode: str = "auto",
+        mode: str = "adaptive",
+        q_type: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Truy xuất các đoạn ngữ cảnh phù hợp nhất cho câu hỏi trắc nghiệm.
-        Hỗ trợ thích ứng cả 3 dạng câu hỏi (`single_choice`, `multi_choice`, `true_false`):
-          - Với `multi_choice`: tự động mở rộng Option-Aware Retrieval cho từng phương án và lấy 6-8 chunks.
-          - Kết hợp điểm ưu tiên nhẹ trước Rerank từ Keyword-to-Chunk Trace (không bao giờ cache đáp án).
+        Hỗ trợ thích ứng cả 3 dạng câu hỏi (`single_choice`, `multi_choice`, `true_false`) & kiểm soát
+        ngân sách ứng viên Reranker (`6` cho thuần tính toán, `12` cho Fast/Adaptive, tối đa `16` cho Accurate/Multi).
         """
         if not query or not query.strip():
             raise ValueError("Câu hỏi truy vấn không được để trống.")
@@ -457,6 +497,14 @@ class HybridRetriever:
             else question_mode
         )
         is_multi = resolved_q_mode == "multi_choice"
+        norm_mode = (mode or "adaptive").strip().lower()
+        resolved_q_type = q_type or classify_question_type(query, options)[0]
+        is_pure_calc = (
+            resolved_q_type == "CALCULATION_FORMULA"
+            and not is_multi
+            and bool(options)
+            and requires_deterministic_python_calc(query, options, q_type=resolved_q_type)
+        )
 
         k_ret = top_k_retrieval or (
             max(self.top_k_retrieval, self.multi_choice_top_k_retrieval)
@@ -507,8 +555,13 @@ class HybridRetriever:
         # Hạng mục 4: Tra cứu vết Từ khóa -> Chunk ID thắng (chỉ cộng nhẹ trước Rerank)
         boosted_chunks = self.keyword_tracer.lookup_boosted_chunks(query, options=options)
 
-        # Giới hạn 12-16 ứng viên hợp nhất đưa vào Reranker (tối ưu tốc độ & độ chính xác)
-        max_cand_cap = 16 if is_multi else 12
+        # Phần 3.1: Giới hạn ứng viên đưa vào Reranker (`6` thuần tính toán, `12` Fast/Adaptive, tối đa `16` Accurate/Multi)
+        if is_pure_calc and norm_mode != "accurate":
+            max_cand_cap = 6
+        elif is_multi or norm_mode == "accurate":
+            max_cand_cap = 16
+        else:
+            max_cand_cap = 12
         effective_k_ret = min(k_ret, max_cand_cap)
         top_candidates = self._reciprocal_rank_fusion(
             dense_ranked_ids=dense_ids,
@@ -546,17 +599,21 @@ class HybridRetriever:
         extra_top_k: int = 2,
     ) -> Dict[str, List[Dict[str, Any]]]:
         """
-        Tầng 3 (Option-Aware Per-Option Evidence cho `multi_choice`):
-        Truy xuất nhanh Top-2 đoạn ngữ cảnh bổ sung chuyên biệt cho từng cặp `(question + option_i)`
-        bằng BM25 (< 2ms) + Rerank 1 batch duy nhất trên các ứng viên chưa có trong `base_contexts`.
-        Giúp không bỏ sót bằng chứng của các phương án ghép nhiều chủ đề.
+        Phần 3.1 (Per-Option Evidence Packing cho Nhiều đáp án / Phủ định / So sánh / Phương án dài):
+        Truy xuất nhanh Top-2 đoạn sách chứng minh riêng cho từng cặp `(question + opt_i)`
+        bằng BM25 (< 1ms/phương án) kết hợp `base_contexts` + 1 lượt Rerank duy nhất (Dynamic Padding)
+        để đặt bằng chứng sát nhất lên vị trí ưu tiên số 1 khi chấm phương án đó.
         """
         if not options:
             return {}
         query, norm_opts = normalize_mcq_payload(query, options)
-        base_ids = {str(c.get("chunk_id", "")) for c in (base_contexts or [])}
+        base_by_id = {
+            str(c.get("chunk_id", "")): dict(c)
+            for c in (base_contexts or [])
+            if c.get("chunk_id") is not None
+        }
 
-        # Bước 1: BM25 cực nhanh (< 1ms/phương án) tìm ứng viên đặc trưng cho từng phương án
+        # Bước 1: BM25 cực nhanh (< 1ms/phương án) chọn tối đa 3 ứng viên đặc trưng nhất (gồm cả base lẫn ngoài base)
         per_opt_cands: Dict[str, List[Dict[str, Any]]] = {}
         all_pairs: List[tuple[str, str]] = []
         pair_meta: List[tuple[str, Dict[str, Any]]] = []
@@ -568,16 +625,28 @@ class HybridRetriever:
             q_opt = f"{query} {opt_txt}"
             bm25_ids = self._sparse_search(q_opt, pool_size=8)
             chosen_cands: List[Dict[str, Any]] = []
+            seen_ids: set[str] = set()
             for idx in bm25_ids:
                 if not (0 <= idx < len(self.chunks)):
                     continue
                 ch = self.chunks[idx]
                 cid = str(ch.get("chunk_id", ""))
-                if cid in base_ids:
+                if cid in seen_ids:
                     continue
-                chosen_cands.append(dict(ch))
+                seen_ids.add(cid)
+                # Ưu tiên bản chunk đã mở rộng neighbor từ base_contexts nếu trùng ID
+                chosen_cands.append(dict(base_by_id.get(cid, ch)))
                 if len(chosen_cands) >= 3:
                     break
+            # Nếu BM25 quá ít ứng viên, bổ sung top-1 từ base_contexts
+            if len(chosen_cands) < 2 and base_contexts:
+                for bc in base_contexts[:2]:
+                    cid = str(bc.get("chunk_id", ""))
+                    if cid not in seen_ids:
+                        seen_ids.add(cid)
+                        chosen_cands.append(dict(bc))
+                        if len(chosen_cands) >= 3:
+                            break
             per_opt_cands[letter] = chosen_cands
             for cand in chosen_cands:
                 all_pairs.append((q_opt, cand["text"]))
@@ -613,16 +682,23 @@ class HybridRetriever:
             torch.cuda.empty_cache()
 
         scored_by_opt: Dict[str, List[Dict[str, Any]]] = {k: [] for k in per_opt_cands}
+        raw_by_opt: Dict[str, List[Dict[str, Any]]] = {k: [] for k in per_opt_cands}
         for (letter, cand), sc in zip(pair_meta, scores):
             cand["rerank_score"] = round(float(sc), 6)
-            if sc >= 0.25:
+            raw_by_opt[letter].append(cand)
+            if sc >= 0.20:
                 scored_by_opt[letter].append(cand)
 
         out: Dict[str, List[Dict[str, Any]]] = {}
-        for letter, lst in scored_by_opt.items():
+        for letter in per_opt_cands:
+            lst = scored_by_opt[letter]
             lst.sort(key=lambda x: x["rerank_score"], reverse=True)
             if lst:
                 out[letter] = lst[:extra_top_k]
+            elif raw_by_opt[letter]:
+                best_raw = max(raw_by_opt[letter], key=lambda x: x["rerank_score"])
+                if best_raw["rerank_score"] >= 0.12:
+                    out[letter] = [best_raw]
         return out
 
     def record_keyword_trace(

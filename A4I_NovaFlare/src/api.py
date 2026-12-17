@@ -53,11 +53,24 @@ from src.multimodal_input import (
     parse_questions_from_text,
     warm_up_image_extractor_async,
 )
-from src.rag_innovations import append_feedback_entry, detect_question_mode
-from src.retriever import HybridRetriever
+from src.rag_innovations import append_feedback_entry, classify_question_type, detect_question_mode
+from src.retriever import HybridRetriever, should_use_per_option_evidence
 from src.runtime import detect_hardware_profile, normalize_mcq_options
 
 logger = setup_logger("API")
+
+
+def _controlled_cuda_cleanup() -> None:
+    """Giải phóng bộ nhớ đệm CUDA có kiểm soát trên GPU <= 10GB để giữ Peak VRAM <= 6.5 GB."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            total_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+            if total_gb <= 10.5 and torch.cuda.memory_reserved(0) > 650 * 1024 * 1024:
+                torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 # ==============================================================================
@@ -574,10 +587,16 @@ def predict_single(req: PredictRequest) -> Dict[str, Any]:
 
     with service.lock:
         t_ret0 = time.perf_counter()
+        q_type = classify_question_type(clean_question, clean_opts)[0]
         rag_contexts = service.retriever.retrieve(
             query=ret_query,
             options=clean_opts,
             question_mode=resolved_q_mode,
+            mode=req.mode,
+            q_type=q_type,
+        )
+        use_per_opt = should_use_per_option_evidence(
+            clean_question, clean_opts, question_mode=resolved_q_mode, q_type=q_type
         )
         per_opt_contexts = (
             service.retriever.retrieve_per_option_evidence(
@@ -586,7 +605,7 @@ def predict_single(req: PredictRequest) -> Dict[str, Any]:
                 base_contexts=rag_contexts,
                 extra_top_k=2,
             )
-            if resolved_q_mode == "multi_choice"
+            if use_per_opt
             else None
         )
         contexts = merge_image_context_into_contexts(
@@ -612,6 +631,7 @@ def predict_single(req: PredictRequest) -> Dict[str, Any]:
             options=clean_opts,
             confidence_margin=pred.get("confidence_margin"),
         )
+        _controlled_cuda_cleanup()
 
     total_ms = (time.perf_counter() - t_start) * 1000.0
     top_rerank = float(rag_contexts[0].get("rerank_score", 0.0)) if rag_contexts else 0.0
@@ -687,7 +707,16 @@ def predict_batch(req: BatchPredictRequest) -> Dict[str, Any]:
         chunk_t0 = time.perf_counter()
 
         # Chuẩn hóa phương án & truy xuất ngữ cảnh cho từng câu trong chunk
-        valid_entries: List[tuple[int, BatchQuestionItem, Dict[str, str], List[Dict[str, Any]], str]] = []
+        valid_entries: List[
+            tuple[
+                int,
+                BatchQuestionItem,
+                Dict[str, str],
+                List[Dict[str, Any]],
+                str,
+                Optional[Dict[str, List[Dict[str, Any]]]],
+            ]
+        ] = []
         error_map: Dict[int, str] = {}
         for offset, item in enumerate(chunk_items):
             global_idx = start_idx + offset + 1
@@ -704,14 +733,31 @@ def predict_batch(req: BatchPredictRequest) -> Dict[str, Any]:
                 )
                 if len(opts_dict) == 2:
                     q_mode = "true_false"
+                q_type_item = classify_question_type(clean_q_item, opts_dict)[0]
                 img_ctx = normalize_math_text((item.image_context or "").strip())
                 ret_query = f"{clean_q_item}\n{img_ctx[:600]}" if img_ctx else clean_q_item
                 with service.lock:
                     rag_ctxs = service.retriever.retrieve(
-                        query=ret_query, options=opts_dict, question_mode=q_mode
+                        query=ret_query,
+                        options=opts_dict,
+                        question_mode=q_mode,
+                        mode=req.mode,
+                        q_type=q_type_item,
+                    )
+                    per_opt_ctxs = (
+                        service.retriever.retrieve_per_option_evidence(
+                            query=clean_q_item,
+                            options=opts_dict,
+                            base_contexts=rag_ctxs,
+                            extra_top_k=2,
+                        )
+                        if should_use_per_option_evidence(
+                            clean_q_item, opts_dict, question_mode=q_mode, q_type=q_type_item
+                        )
+                        else None
                     )
                 contexts = merge_image_context_into_contexts(rag_ctxs, img_ctx, item.image_filename)
-                valid_entries.append((global_idx, item, opts_dict, contexts, q_mode))
+                valid_entries.append((global_idx, item, opts_dict, contexts, q_mode, per_opt_ctxs))
             except Exception as exc:
                 logger.error("Lỗi chuẩn hóa/truy xuất ở câu %s: %s", item.id or global_idx, exc)
                 error_map[global_idx] = str(exc)
@@ -721,25 +767,31 @@ def predict_batch(req: BatchPredictRequest) -> Dict[str, Any]:
             try:
                 with service.lock:
                     if len(valid_entries) > 1 and service.llm_engine.backend == "vllm":
-                        batch_payload = [(it.question, opts, ctxs) for _, it, opts, ctxs, _ in valid_entries]
-                        batch_modes = [qm for _, _, _, _, qm in valid_entries]
+                        batch_payload = [(it.question, opts, ctxs) for _, it, opts, ctxs, _, _ in valid_entries]
+                        batch_modes = [qm for _, _, _, _, qm, _ in valid_entries]
+                        batch_opt_ctxs = [po for _, _, _, _, _, po in valid_entries]
                         batch_preds = service.llm_engine.answer_mcq_batch(
-                            batch_payload, mode=req.mode, question_modes=batch_modes
+                            batch_payload,
+                            mode=req.mode,
+                            question_modes=batch_modes,
+                            option_contexts_list=batch_opt_ctxs,
                         )
-                        for (g_idx, _, _, _, _), pred in zip(valid_entries, batch_preds):
+                        for (g_idx, _, _, _, _, _), pred in zip(valid_entries, batch_preds):
                             preds_by_idx[g_idx] = pred
                     else:
-                        for g_idx, it, opts, ctxs, qm in valid_entries:
+                        for g_idx, it, opts, ctxs, qm, po in valid_entries:
                             preds_by_idx[g_idx] = service.llm_engine.answer_mcq(
                                 question=it.question,
                                 options=opts,
                                 contexts=ctxs,
                                 mode=req.mode,
                                 question_mode=qm,
+                                option_contexts=po,
                             )
+                    _controlled_cuda_cleanup()
             except Exception as batch_exc:
                 logger.error("Lỗi batch LLM (%s) -> chuyển sang chạy đơn lẻ an toàn từng câu.", batch_exc)
-                for g_idx, it, opts, ctxs, qm in valid_entries:
+                for g_idx, it, opts, ctxs, qm, po in valid_entries:
                     try:
                         with service.lock:
                             preds_by_idx[g_idx] = service.llm_engine.answer_mcq(
@@ -748,6 +800,7 @@ def predict_batch(req: BatchPredictRequest) -> Dict[str, Any]:
                                 contexts=ctxs,
                                 mode=req.mode,
                                 question_mode=qm,
+                                option_contexts=po,
                             )
                     except Exception as exc:
                         logger.error("Lỗi ở câu %s: %s", it.id or g_idx, exc)

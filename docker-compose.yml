@@ -1,6 +1,6 @@
 services:
   novaflare:
-    image: ghcr.io/huyle6553-ctrl/neuron-flare:v2.4
+    image: ghcr.io/huyle6553-ctrl/neuron-flare:v2.5
     container_name: neuron-flare-9000
     networks:
       default: {}

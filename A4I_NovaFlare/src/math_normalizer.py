@@ -40,7 +40,8 @@ UNICODE_SUBSCRIPT_MAP: Dict[str, str] = {
     "₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4",
     "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9",
     "₊": "+", "₋": "-", "₌": "=", "₍": "(", "₎": ")",
-    "ₐ": "a", "ₑ": "e", "ₒ": "o", "ₓ": "x", "ₕ": "h",
+    "ₐ": "a", "ₑ": "e", "ᵢ": "i", "ⱼ": "j", "ₒ": "o", "ᵣ": "r",
+    "ᵤ": "u", "ᵥ": "v", "ₓ": "x", "ₕ": "h",
     "ₖ": "k", "ₗ": "l", "ₘ": "m", "ₙ": "n", "ₚ": "p",
     "ₛ": "s", "ₜ": "t",
 }
@@ -352,10 +353,11 @@ _TEXT_WRAP_CMDS = (
     r"\it",
 )
 
-_SPACING_AND_SIZE_RE = re.compile(
-    r"\\(?:qquad|quad|displaystyle|textstyle|scriptstyle|scriptscriptstyle|nolimits|limits|"
-    r"left\.?|right\.?|Bigg|bigg|Big|big|!|,|;|:|\s)(?![A-Za-z])"
+_ZERO_WIDTH_LATEX_RE = re.compile(
+    r"\\(?:displaystyle|textstyle|scriptstyle|scriptscriptstyle|nolimits|limits|"
+    r"left\.?|right\.?|Bigg|bigg|Big|big|!)(?![A-Za-z])"
 )
+_SPACING_LATEX_RE = re.compile(r"\\(?:qquad|quad|,|;|:|\s)(?![A-Za-z])")
 
 _SET_LEADER_CHARS = frozenset("∈∉∋∌⊂⊃⊄⊅⊆⊇⊈⊉⊊⊋∪∩∖=≠")
 
@@ -622,8 +624,9 @@ def clean_raw_markup(text: str) -> str:
     s = re.sub(r"__([^\n_]{1,200}?)__", r"\1", s)
     s = re.sub(r"`([^`\n]{1,160})`", r"\1", s)
 
-    # Xóa lệnh khoảng cách & co giãn
-    s = _SPACING_AND_SIZE_RE.sub(" ", s)
+    # Xóa lệnh co giãn/định cỡ (không chèn khoảng trắng dư quanh ngoặc) và đổi lệnh giãn cách thành 1 khoảng trắng
+    s = _ZERO_WIDTH_LATEX_RE.sub("", s)
+    s = _SPACING_LATEX_RE.sub(" ", s)
 
     # Số thập phân kiểu LaTeX: `0{,}0075` hoặc `0\{,\}0075` -> `0,0075`
     s = re.sub(r"(?<=\d)\s*\\?\{\s*,\s*\\?\}\s*(?=\d)", ",", s)

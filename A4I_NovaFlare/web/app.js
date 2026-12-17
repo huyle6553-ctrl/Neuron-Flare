@@ -1086,6 +1086,57 @@ unifiedDropZone.addEventListener("drop", (e) => {
   if (file) handleUnifiedFile(file);
 });
 
+// Phần 1.1: Chuyển text/html sang văn bản giữ nguyên cấu trúc xuống dòng (khi text/plain bị gộp 1 dòng)
+function htmlToStructuredPlainText(htmlStr) {
+  if (!htmlStr) return "";
+  let s = String(htmlStr)
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<sup[^>]*>([\s\S]*?)<\/sup>/gi, "^{$1}")
+    .replace(/<sub[^>]*>([\s\S]*?)<\/sub>/gi, "_{$1}")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|li|div|tr|h[1-6]|section|article|blockquote|header|footer|dt|dd)>/gi, "\n")
+    .replace(/<\/(?:td|th)>/gi, "\t");
+
+  let decoded = s;
+  try {
+    const doc = new DOMParser().parseFromString(s, "text/html");
+    decoded = doc.body ? doc.body.textContent || "" : s.replace(/<[^>]+>/g, "");
+  } catch (e) {
+    decoded = s.replace(/<[^>]+>/g, "");
+  }
+
+  return decoded
+    .replace(/\u00a0/g, " ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((ln) => ln.replace(/[ \t]{2,}/g, " ").trim())
+    .filter((ln, idx, arr) => ln.length > 0 || (idx > 0 && idx < arr.length - 1 && arr[idx - 1].length > 0))
+    .join("\n")
+    .trim();
+}
+
+function extractStructuredPasteText(clipboardData) {
+  if (!clipboardData) return "";
+  const plain = (clipboardData.getData("text/plain") || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .trim();
+  const htmlRaw = clipboardData.getData("text/html") || "";
+  const plainLines = plain ? plain.split("\n").filter((l) => l.trim().length > 0) : [];
+
+  // Nếu text/plain bị mất xuống dòng (gộp thành 1 đoạn dài) nhưng có text/html -> khôi phục \n từ thẻ khối HTML
+  if (htmlRaw && (plainLines.length <= 1 || !plain)) {
+    const fromHtml = htmlToStructuredPlainText(htmlRaw);
+    const htmlLines = fromHtml ? fromHtml.split("\n").filter((l) => l.trim().length > 0) : [];
+    if (htmlLines.length >= 2 && (!plain || fromHtml.length >= plain.length * 0.6)) {
+      return fromHtml;
+    }
+  }
+  return plain;
+}
+
 // Nhận diện nhanh đoạn text vừa dán có phải là trọn bộ Câu hỏi + Phương án (hoặc nhiều câu) hay không
 function looksLikeFullExamText(raw) {
   const text = (raw || "").replace(/\r\n/g, "\n").trim();
@@ -1097,11 +1148,11 @@ function looksLikeFullExamText(raw) {
 
   // 2) Nhãn đầu dòng chuẩn: A./A)/A:/(A)/[A]/Đáp án A và B./B)/B:/(B)/[B]/Đáp án B
   const hasLineA =
-    /(?:^|\n)\s*(?:[O0o○●◎◉◯□▢■▪•·]\s+)?(?:(?:Đáp\s*án|Phương\s*án|Lựa\s*chọn)\s+)?(?:\(A\)|\[A\]|A\s*[.):\-])\s+\S/im.test(
+    /(?:^|\n)\s*(?:[O0o○●◎◉◯□▢■▪•·]\s+)?(?:(?:Đáp\s*án|Phương\s*án|Lựa\s*chọn)\s+)?(?:\*{1,2})?(?:\(A\)|\[A\]|A\s*[.):\-])(?:\*{1,2})?\s*\S/im.test(
       text
     );
   const hasLineB =
-    /(?:^|\n)\s*(?:[O0o○●◎◉◯□▢■▪•·]\s+)?(?:(?:Đáp\s*án|Phương\s*án|Lựa\s*chọn)\s+)?(?:\(B\)|\[B\]|B\s*[.):\-])\s+\S/im.test(
+    /(?:^|\n)\s*(?:[O0o○●◎◉◯□▢■▪•·]\s+)?(?:(?:Đáp\s*án|Phương\s*án|Lựa\s*chọn)\s+)?(?:\*{1,2})?(?:\(B\)|\[B\]|B\s*[.):\-])(?:\*{1,2})?\s*\S/im.test(
       text
     );
   if (hasLineA && hasLineB) return true;
@@ -1111,15 +1162,20 @@ function looksLikeFullExamText(raw) {
   const hasSoloB = /(?:^|\n)\s*(?:\(B\)|\[B\]|B\s*[.):\-]?)\s*\n+\s*\S/im.test(text);
   if (hasSoloA && hasSoloB) return true;
 
-  // 4) Inline 1 dòng chứa đủ A..D hoặc A. Đúng B. Sai
-  if (/\bA\s*[.):]\s+\S+.*\bB\s*[.):]\s+\S+.*\bC\s*[.):]\s+\S+.*\bD\s*[.):]\s+\S+/i.test(text)) return true;
-  if (/\bA\s*[.):]\s+(?:Đúng|Sai|True|False)\s+B\s*[.):]\s+(?:Đúng|Sai|True|False)\b/i.test(text)) return true;
+  // 4) Inline / dính nhãn 1 dòng (`?A. ... .B. ... .C. ... .D. ...`, `(A)...(B)...`, `**A.**...**B.**`, `A. Đúng B. Sai`)
+  if (/(?:^|[\s?:)\].$*])(?:\*{1,2})?(?:\(A\)|\[A\]|A\s*[.):])(?:\*{1,2})?\s*\S[\s\S]*?(?:[\s.)\]$*])(?:\*{1,2})?(?:\(B\)|\[B\]|B\s*[.):])(?:\*{1,2})?\s*\S[\s\S]*?(?:[\s.)\]$*])(?:\*{1,2})?(?:\(C\)|\[C\]|C\s*[.):])(?:\*{1,2})?\s*\S[\s\S]*?(?:[\s.)\]$*])(?:\*{1,2})?(?:\(D\)|\[D\]|D\s*[.):])(?:\*{1,2})?\s*\S/i.test(text)) {
+    return true;
+  }
+  if (/(?:^|[\s?:)\].$*])A\s*[.):]\s*(?:Đúng|Sai|True|False)[\s.]*B\s*[.):]\s*(?:Đúng|Sai|True|False)\b/i.test(text)) {
+    return true;
+  }
 
-  // 5) Đánh số 1. 2. 3. 4. theo dòng
+  // 5) Đánh số 1. 2. 3. 4. theo dòng hoặc inline
   if (
     /(?:^|\n)\s*1\s*[.):\-]\s+\S[\s\S]*\n\s*2\s*[.):\-]\s+\S[\s\S]*\n\s*3\s*[.):\-]\s+\S[\s\S]*\n\s*4\s*[.):\-]\s+\S/.test(
       text
-    )
+    ) ||
+    /(?:^|[\s?:)])1\s*[.):]\s+\S+[\s.]+2\s*[.):]\s+\S+[\s.]+3\s*[.):]\s+\S+[\s.]+4\s*[.):]\s+\S+/.test(text)
   ) {
     return true;
   }
@@ -1331,8 +1387,8 @@ window.addEventListener(
       }
     }
 
-    // Nhánh 3: Copy 1 phát cả Câu hỏi + Đáp án dạng TEXT -> tự phân vùng & trả lời ngay!
-    const pastedText = (cd.getData("text/plain") || "").trim();
+    // Nhánh 3: Copy 1 phát cả Câu hỏi + Đáp án dạng TEXT -> bảo toàn \n từ text/html & tự phân vùng!
+    const pastedText = extractStructuredPasteText(cd);
     if (!pastedText) return;
 
     const target = e.target;
@@ -1402,11 +1458,26 @@ pasteClipboardBtn.addEventListener("click", async () => {
           return;
         }
       }
-      // Ưu tiên 2: Văn bản câu hỏi + đáp án
+      // Ưu tiên 2: Văn bản câu hỏi + đáp án (khôi phục \n từ text/html nếu text/plain bị gộp 1 dòng)
       for (const ci of clipItems) {
-        if (ci.types.includes("text/plain")) {
-          const blob = await ci.getType("text/plain");
-          const txt = (await blob.text()).trim();
+        if (ci.types.includes("text/plain") || ci.types.includes("text/html")) {
+          let plainTxt = "";
+          let htmlTxt = "";
+          if (ci.types.includes("text/plain")) {
+            plainTxt = (await (await ci.getType("text/plain")).text()).replace(/\r\n/g, "\n").trim();
+          }
+          if (ci.types.includes("text/html")) {
+            htmlTxt = await (await ci.getType("text/html")).text();
+          }
+          const plainLines = plainTxt ? plainTxt.split("\n").filter((l) => l.trim().length > 0) : [];
+          let txt = plainTxt;
+          if (htmlTxt && (plainLines.length <= 1 || !plainTxt)) {
+            const fromHtml = htmlToStructuredPlainText(htmlTxt);
+            const htmlLines = fromHtml ? fromHtml.split("\n").filter((l) => l.trim().length > 0) : [];
+            if (htmlLines.length >= 2 && (!plainTxt || fromHtml.length >= plainTxt.length * 0.6)) {
+              txt = fromHtml;
+            }
+          }
           if (txt) {
             await handlePastedExamText(txt, autoSolveChk.checked);
             return;
